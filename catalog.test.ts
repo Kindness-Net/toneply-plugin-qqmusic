@@ -332,3 +332,37 @@ test("a missing, changed or repeated second page never starts unbounded lookups"
   expect(error.name).toBe("AbortError");
   expect(aborted.calls.length).toBe(1);
 });
+
+test("comments advance a per-song cursor, omit blocked replies and never project account identifiers", async () => {
+  const first = { CmId: "aa!vv.7*", Nick: "用户甲", PraiseNum: 7, Content: "示例", SongId: 0, EncryptUin: "private" };
+  const { catalog, calls } = setup((_url, { req }) => {
+    expect(req.method).toBe("GetNewCommentList");
+    expect(req.param.BizId).toBe("77");
+    if (!req.param.PageNum) return envelope({ TotalVer: "v1", CommentList: { Total: 7, HasMore: 1, Comments: [
+      first, { ...first, CmId: "hidden", IsBlocked: 1 }, { ...first, CmId: "other", SongId: 78 },
+      { ...first, CmId: "https://example.invalid", SeqNo: "s1" },
+    ] } });
+    expect(req.param).toMatchObject({ PageNum: 1, LastTotal: 7, LastTotalVer: "v1", LastCommentSeqNo: "s1" });
+    return envelope({ CommentList: { HasMore: 0, Comments: [first, { ...first, CmId: "bb", Content: "新消息", IsPraised: 1 }] } });
+  });
+  const page = await catalog.comments("qqmusic:77", 0, signal());
+  expect(page).toEqual({ rows: [{ id: first.CmId, text: "示例", author: "用户甲", likes: 7, liked: false }], nextOffset: 4, more: true });
+  await fails(catalog.comments("netease:77", 0, signal()));
+  await fails(catalog.comments("qqmusic:78", 4, signal()));
+  const next = await catalog.comments("qqmusic:77", 4, signal());
+  expect(next.more).toBe(false);
+  expect(next.rows.length).toBe(1);
+  expect(next.rows[0]).toMatchObject({ id: "bb", text: "新消息", liked: true });
+  expect(calls.length).toBe(2);
+});
+
+test("a source switch clears comment cursors and refusal never requests another thread", async () => {
+  const { catalog, calls } = setup(() => envelope({ CommentList: { HasMore: 1, Comments: [{ CmId: "one", Content: "测试" }] } }));
+  await catalog.comments("qqmusic:77", 0, signal());
+  catalog.clear();
+  await fails(catalog.comments("qqmusic:77", 1, signal()));
+  expect(calls.length).toBe(1);
+  const blocked = setup(() => envelope({ SubCode: 403 }));
+  await fails(blocked.catalog.comments("qqmusic:77", 0, signal()));
+  expect(blocked.calls.length).toBe(1);
+});

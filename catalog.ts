@@ -1,5 +1,6 @@
 import type { CollectionKind, CollectionRef, Link, SourceCatalog, Track } from "./source";
 import { matchingLabels, suggestionText } from "./suggestions";
+import { CommentReader } from "./comments";
 import { collectSongs, pageSize } from "./collection";
 import {
   CatalogClient, CatalogError, chartID, chartNumber, describe, distinct, id,
@@ -92,8 +93,9 @@ export class QQCatalog implements SourceCatalog {
   // Keep only enough metadata to format official share links in this session.
   private readonly mids = new Map<string, string>();
   private lastSong?: Track;
+  private readonly reader = new CommentReader();
   constructor(client: CatalogClient) { this.client = client; }
-  clear() { this.mids.clear(); this.lastSong = undefined; }
+  clear() { this.mids.clear(); this.reader.clear(); this.lastSong = undefined; }
 
   private remember(kind: Link["kind"], number: unknown, identifier: unknown) {
     const token = mid(identifier), numeric = id(number);
@@ -136,6 +138,16 @@ export class QQCatalog implements SourceCatalog {
   }
   private async query(request: Row, signal: AbortSignal) {
     return result((await this.request({ req: request }, signal)).req);
+  }
+
+  async comments(trackId: string, offset: number, signal: AbortSignal) {
+    this.client.assertOnline(signal);
+    const epoch = this.client.epoch;
+    return this.reader.read(trackId, offset, async params => {
+      const data = await this.query(call("music.globalComment.CommentRead", "GetNewCommentList", params), signal);
+      this.client.assertOnline(signal, epoch);
+      return data;
+    });
   }
 
   private async chartGroups(signal: AbortSignal) {

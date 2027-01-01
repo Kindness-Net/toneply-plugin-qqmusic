@@ -136,7 +136,7 @@ test("each localized navigation entry reads a single public catalog feed and lab
   });
   try {
     expect(provider.shareHosts).toEqual(["y.qq.com","i.y.qq.com","m.y.qq.com"]);
-    expect(Object.keys(provider.actions!)).toEqual(["home"]);
+    expect(Object.keys(provider.actions!).sort()).toEqual(["comments", "home"]);
     expect(provider.locales?.en.home).toBeDefined();
     const home = provider.actions!.home!;
     const signal = new AbortController().signal;
