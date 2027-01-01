@@ -1,3 +1,4 @@
+import { daily, radio } from "./radio";
 import { CloudLibrary, memberActions } from "./library";
 import { qualities, Recordings } from "./recording";
 import { accountSettings } from "./Settings";
@@ -14,6 +15,8 @@ const pages = [
   { id: "global", title: "全球榜" },
 ] as const;
 
+const memberPages = [{ id: "daily", title: "每日推荐" }, ...pages] as const;
+
 export default function activate(api: SourceHost) {
   if (api.runtime !== "sources") throw new Error("请使用支持多音源的 Toneply 客户端。");
   const key = "qqmusic";
@@ -23,15 +26,17 @@ export default function activate(api: SourceHost) {
   const recordings = new Recordings(service, catalog);
   const library = new CloudLibrary(service, recordings, catalog);
   const unregister = api.register({
-    requiresAccount: memberActions,
+    requiresAccount: [...memberActions, "fm", "stationNext"],
     account: {
       status: () => service.status(), connected: () => service.connected(),
       disconnect: () => service.disconnect(), cancelScan: () => service.cancelScan(),
     },
     settings: kit => accountSettings(service, kit),
-    runtime: "sources", key, name: "QQ 音乐", shareHosts, catalog, pages, categories,
+    runtime: "sources", key, name: "QQ 音乐", shareHosts, catalog, categories,
+    get pages() { return service.connected() ? memberPages : pages; },
     description: "搜索歌曲、歌单、专辑和歌手，浏览热门与分类歌单、地区榜和全球榜，在播放器中选择音质、查看逐字歌词和译文。",
     locales: { en: {
+      "page.daily": "Daily recommendations", "每日推荐": "Daily recommendations",
       name: "QQ Music", home: "QQ Music picks", "热门歌单": "Popular playlists",
       "page.artists": "Top artists", "热门歌手": "Top artists",
       "page.picks": "Featured selections", "精选推荐": "Featured selections",
@@ -54,11 +59,13 @@ export default function activate(api: SourceHost) {
       return (await matchTrack(query, signal, catalog.searchSongs.bind(catalog)))?.artwork;
     },
     actions: {
+      ...radio(service),
       ...library.actions,
       async profile() { return service.profile(); },
       async signOut() { service.disconnect(); },
       comments: ({ trackId, offset }, signal) => catalog.comments(trackId, offset, signal),
       async home({ page }, signal) {
+        if (page === "daily") return daily(service, signal);
         if (page === "charts" || page === "global") return catalog.chartHome(signal, page);
         if (page === "artists") {
           const lists = await catalog.featuredArtists(signal);

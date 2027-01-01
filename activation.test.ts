@@ -150,6 +150,7 @@ test("each localized navigation entry reads a single public catalog feed and lab
     expect(typeof provider.findCover).toBe("function");
     expect(provider.shareHosts).toEqual(["y.qq.com","i.y.qq.com","m.y.qq.com"]);
     expect(Object.keys(provider.actions!).sort()).toEqual([
+      "fm", "stations", "stationNext",
       ...["comments", "home", "profile", "signOut"], "playlists", "playlist", "liked", "like",
       "createPlaylist", "renamePlaylist", "deletePlaylist", "addToPlaylist", "removeFromPlaylist",
       "savedAlbums", "saveAlbum",
