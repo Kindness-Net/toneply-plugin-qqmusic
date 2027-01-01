@@ -1,4 +1,5 @@
-import type { Catalog, CollectionKind, CollectionRef, Link, Track } from "./source";
+import type { CollectionKind, CollectionRef, Link, SourceCatalog, Track } from "./source";
+import { matchingLabels, suggestionText } from "./suggestions";
 import {
   CatalogClient, CatalogError, chartID, chartNumber, describe, distinct, id,
   limitOf, offsetOf, row, rows, shareURL, text, type Row,
@@ -9,7 +10,7 @@ const suggestions = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg";
 const web = "https://y.qq.com/n/ryqq/";
 const paths = { song: "songDetail", playlist: "playlist", album: "albumDetail", artist: "singer" } as const;
 const maxSongs = 100;
-const sharedHosts = ["y.qq.com", "i.y.qq.com", "m.y.qq.com"];
+export const shareHosts = ["y.qq.com", "i.y.qq.com", "m.y.qq.com"] as const;
 const common = { ct: "19", cv: "1859", uin: "0", format: "json" };
 
 function mid(value: unknown) {
@@ -26,18 +27,20 @@ function picture(value: unknown, kind: "album" | "artist") {
 }
 
 function chart(item: Row): CollectionRef | undefined {
+  // The same endpoint also lists video rankings. Only songs have a track page.
+  if (item.recType !== undefined && id(item.recType) !== 10005) return;
   const number = chartID(item.topId);
   const title = text(item.title);
   if (!number || !title) return;
   const first = Array.isArray(item.song) ? row(item.song[0]) : {};
-  return { kind: "playlist", id: number, title, count: id(item.totalNum) ?? 0,
+  return { source: "qqmusic", kind: "playlist", id: number, title, count: id(item.totalNum) ?? 0,
     subtitle: text(item.updateTime) || "QQ 音乐榜单", artwork: cover(item.frontPicUrl) ?? cover(item.headPicUrl),
-    leader: [text(first.title), text(first.singerName)].filter(Boolean).join(" · ") || undefined };
+    leader: text([text(first.title), text(first.singerName)].filter(Boolean).join(" · "), 240) || undefined };
 }
 function playlist(item: Row): CollectionRef | undefined {
   const number = id(item.content_id ?? item.id), title = text(item.title);
   if (!number || !title) return;
-  return { kind: "playlist", id: number, title, count: id(item.songnum) ?? 0,
+  return { source: "qqmusic", kind: "playlist", id: number, title, count: id(item.songnum) ?? 0,
     subtitle: text(item.host_nick ?? item.username) || "QQ 音乐",
     artwork: cover(item.picurl) ?? cover(item.cover) };
 }
@@ -70,7 +73,15 @@ function result(envelope: unknown) {
   return row(response.data);
 }
 
-export class QQCatalog implements Catalog {
+// Smartbox and the public editorial feed each return one bounded list.
+// Page that list before projecting IDs, so rejected rows still count.
+function page<T>(items: T[], start: number, size: number) {
+  const rows = items.slice(start, start + size);
+  const nextOffset = start + rows.length;
+  return { rows, nextOffset, more: nextOffset < items.length };
+}
+
+export class QQCatalog implements SourceCatalog {
   readonly describe = describe;
   private readonly client: CatalogClient;
   // Keep only enough metadata to format official share links in this session.
@@ -122,9 +133,33 @@ export class QQCatalog implements Catalog {
     return result((await this.request({ req: request }, signal)).req);
   }
 
-  async charts(signal: AbortSignal) {
+  private async chartGroups(signal: AbortSignal) {
+    const epoch = this.client.epoch;
     const data = await this.query(call("musicToplist.ToplistInfoServer", "GetAll", {}), signal);
-    return distinct(rows(data.group, 32).flatMap(group => rows(group.toplist, 200).map(chart)));
+    this.client.assertOnline(signal, epoch);
+    const seen = new Set<number>();
+    return rows(data.group, 32).flatMap(group => {
+      const lists: CollectionRef[] = [];
+      for (const item of rows(group.toplist, 200)) {
+        const value = chart(item);
+        if (!value || seen.has(value.id)) continue;
+        seen.add(value.id);
+        lists.push(value);
+      }
+      return lists.length ? [{ title: text(group.groupName, 48) || "歌曲榜单", lists }] : [];
+    });
+  }
+
+  async charts(signal: AbortSignal) {
+    return (await this.chartGroups(signal)).flatMap(section => section.lists);
+  }
+
+  async chartHome(signal: AbortSignal, page: "charts" | "global" = "charts") {
+    const groups = await this.chartGroups(signal);
+    const global = page === "global";
+    const sections = groups.filter(group => (group.title === "全球榜") === global)
+      .slice(0, 3).map(({ title, lists }) => ({ title, lists: lists.slice(0, 12) }));
+    return { title: global ? "全球榜" : "歌曲榜单", sections };
   }
   async recommendations(limit: number, _category: string | undefined, signal: AbortSignal) {
     this.client.assertOnline(signal);
@@ -134,24 +169,43 @@ export class QQCatalog implements Catalog {
     return distinct(rows(data.v_hot, 100).map(playlist)).slice(0, size);
   }
 
-  private async suggest(keyword: string, kind: "artist" | "album" | "song", offset: number, limit: number, signal: AbortSignal) {
-    this.client.assertOnline(signal);
-    const query = text(keyword, 128), start = offsetOf(offset), size = limitOf(limit);
-    if (!query || !size || start >= 30) return [];
+  private async smartbox(query: string, signal: AbortSignal) {
     const body = await this.client.get(suggestions, {
       format: "json", key: query, inCharset: "utf8", outCharset: "utf-8",
     }, signal);
     checkCode(body.code);
-    const group = row(row(body.data)[kind === "artist" ? "singer" : kind]);
-    return rows(group.itemlist ?? [], 100).slice(start, start + Math.min(30, size));
+    return row(body.data);
+  }
+
+  async suggest(keyword: string, signal: AbortSignal) {
+    this.client.assertOnline(signal);
+    const epoch = this.client.epoch, query = suggestionText(keyword);
+    if (!query) return [];
+    const data = await this.smartbox(query, signal);
+    this.client.assertOnline(signal, epoch);
+    // One smartbox response contains all three groups. Never resolve MIDs or
+    // request the optional full-search detail batch while the user is typing.
+    const records = ["song", "singer", "album"].flatMap(kind =>
+      rows(row(data[kind]).itemlist ?? [], 100).slice(0, 8)
+        .map(item => [text(item.name) || text(item.title), text(item.singer)]));
+    return matchingLabels(query, records);
+  }
+
+  private async searchItems(keyword: string, kind: "artist" | "album" | "song", offset: number, limit: number, signal: AbortSignal) {
+    this.client.assertOnline(signal);
+    const query = text(keyword, 128), start = offsetOf(offset), size = limitOf(limit);
+    if (!query || !size || start >= 30) return page<Row>([], start, size);
+    const data = await this.smartbox(query, signal);
+    const group = row(data[kind === "artist" ? "singer" : kind]);
+    return page(rows(group.itemlist ?? [], 100).slice(0, 30), start, size);
   }
 
   async searchSongs(keyword: string, offset: number, limit: number, signal: AbortSignal, partial?: (songs: Track[]) => void) {
     const epoch = this.client.epoch;
-    const items = await this.suggest(keyword, "song", offset, limit, signal);
+    const { rows: items, ...cursor } = await this.searchItems(keyword, "song", offset, limit, signal);
     this.client.assertOnline(signal, epoch);
     const songs = this.tracks(items);
-    if (!songs.length) return [];
+    if (!songs.length) return { rows: songs, ...cursor };
     partial?.(songs);
     this.client.assertOnline(signal, epoch);
     // The public suggestion list has no album or duration. Enrich its first
@@ -161,16 +215,19 @@ export class QQCatalog implements Catalog {
     try {
       const response = await this.request(batch, signal);
       this.client.assertOnline(signal, epoch);
-      return songs.map((item, i) => {
+      const enriched = songs.map((item, i) => {
         const data = row(response["r" + i]);
         if (data.code !== 0) return item;
         const info = row(row(data.data).track_info);
-        if (id(info.id) !== Number(item.id.slice(8))) return item;
+        const number = Number(item.id.slice(8));
+        const known = this.mids.get("song:" + number);
+        if (id(info.id) !== number || (known && info.mid != null && mid(info.mid) !== known)) return item;
         return this.project(info) ?? item;
       });
+      return { rows: enriched, ...cursor };
     } catch {
       this.client.assertOnline(signal, epoch);
-      return songs;
+      return { rows: songs, ...cursor };
     }
   }
 
@@ -182,27 +239,29 @@ export class QQCatalog implements Catalog {
       this.client.assertOnline(signal);
       const query = text(keyword, 128).toLowerCase();
       const start = offsetOf(offset), size = limitOf(limit);
-      if (!query || !size || start >= 100) return [];
+      if (!query || !size || start >= 100) return page<CollectionRef>([], start, size);
       const picks = await this.recommendations(100, undefined, signal);
       this.client.assertOnline(signal, epoch);
-      return picks.filter(list => (list.title + " " + list.subtitle).toLowerCase().includes(query)).slice(start, start + size);
+      const matches = picks.filter(list => (list.title + " " + list.subtitle).toLowerCase().includes(query));
+      return page(matches, start, size);
     }
-    const items = await this.suggest(keyword, kind, offset, limit, signal);
+    const { rows: items, ...cursor } = await this.searchItems(keyword, kind, offset, limit, signal);
     this.client.assertOnline(signal, epoch);
-    return distinct(items.map((item): CollectionRef | undefined => {
+    const lists = distinct(items.map((item): CollectionRef | undefined => {
       const number = id(item.id), title = text(item.name);
       if (!number || !title) return;
       this.remember(kind, number, item.mid);
-      return { kind, id: number, title, subtitle: kind === "artist" ? "歌手" : text(item.singer) || "专辑",
+      return { source: "qqmusic", kind, id: number, title, subtitle: kind === "artist" ? "歌手" : text(item.singer) || "专辑",
         count: 0, artwork: cover(item.pic) ?? picture(item.mid, kind) };
     }));
+    return { rows: lists, ...cursor };
   }
 
   async songs(list: CollectionRef, signal: AbortSignal, details?: (list: CollectionRef) => void) {
     this.client.assertOnline(signal);
     const epoch = this.client.epoch;
     const rank = list.kind === "playlist" ? chartNumber(list.id) : undefined;
-    if ((!rank && !id(list.id)) || (list.source && list.source !== "qqmusic")) throw new CatalogError("missing");
+    if ((!rank && !id(list.id)) || (list.source !== undefined && list.source !== "qqmusic")) throw new CatalogError("missing");
     let header: CollectionRef | undefined;
     let items: Row[];
     if (rank) {
@@ -237,7 +296,7 @@ export class QQCatalog implements Catalog {
     }
     if (!header || header.id !== list.id) throw new CatalogError("missing");
     this.client.assertOnline(signal, epoch);
-    details?.({ ...list, ...header, artwork: header.artwork ?? list.artwork });
+    details?.({ ...list, ...header, source: "qqmusic", artwork: header.artwork ?? list.artwork });
     this.client.assertOnline(signal, epoch);
     return this.tracks(items.slice(0, maxSongs));
   }
@@ -261,7 +320,7 @@ export class QQCatalog implements Catalog {
 
   async resolveShare(value: string, signal: AbortSignal): Promise<Link | undefined> {
     this.client.assertOnline(signal);
-    const url = shareURL(value, sharedHosts);
+    const url = shareURL(value, shareHosts);
     if (!url) return;
     const match = /^\/n\/ryqq(?:_v2)?\/(songDetail|albumDetail|singer|playlist|toplist)\/([a-zA-Z0-9]+)\/?$/.exec(url.pathname);
     if (!match || url.searchParams.has("id") || url.hash) throw new CatalogError("link");

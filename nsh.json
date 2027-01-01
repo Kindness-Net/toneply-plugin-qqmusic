@@ -2,7 +2,7 @@
   "name": "QQ 音乐",
   "id": "io.github.kiritoxdone.toneply.qqmusic",
   "version": "0.1.0",
-  "build": 1,
+  "build": 2,
   "entry": "Plugin.tsx",
   "capabilities": {
     "network": {

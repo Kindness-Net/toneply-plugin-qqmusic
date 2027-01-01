@@ -1,4 +1,5 @@
 import { expect, test } from "nsh/test";
+import { matchingLabels, suggestionText } from "./suggestions";
 import { QQCatalog } from "./catalog";
 import { CatalogClient, CatalogError, chartID, type Row } from "./transport";
 import type { CollectionRef } from "./source";
@@ -65,7 +66,7 @@ test("song suggestions arrive first with one bounded detail batch and stable ord
     batch = Object.keys(body).filter(k => /^r\d+$/.test(k)).map(k => Number(body[k].param.song_id));
     return { code: 0, r0: success({ track_info: item }), r1: { code: 2001 }, r2: success({ track_info: item }) };
   });
-  const result = await catalog.searchSongs(" 春 & 夏 ",0,10,signal(), values => { preview = values[0].title; });
+  const { rows: result } = await catalog.searchSongs(" 春 & 夏 ",0,10,signal(), values => { preview = values[0].title; });
   expect(calls.length).toBe(2);
   expect(calls[0].searchParams.get("key")).toBe("春 & 夏");
   expect(calls[1].host).toBe("u.y.qq.com");
@@ -84,17 +85,17 @@ test("song suggestions arrive first with one bounded detail batch and stable ord
 
 test("public playlist filtering stays local and no query reaches the editorial feed", async () => {
   const { catalog, calls } = setup(() => envelope({ v_hot: [list, { ...list, content_id: 457, title: "山海" }] }));
-  const found = await catalog.searchCollections("夏夜","playlist",0,20,signal());
+  const { rows: found } = await catalog.searchCollections("夏夜","playlist",0,20,signal());
   expect(found.map(row => row.id)).toEqual([456]);
   expect(decodeURIComponent(calls[0].href).includes("夏夜")).toBe(false);
-  expect(await catalog.searchCollections("","playlist",0,20,signal())).toEqual([]);
-  expect(await catalog.searchSongs("词",30,10,signal())).toEqual([]);
+  expect(await catalog.searchCollections("","playlist",0,20,signal())).toEqual({ rows: [], nextOffset: 0, more: false });
+  expect(await catalog.searchSongs("词",30,10,signal())).toEqual({ rows: [], nextOffset: 30, more: false });
   expect(calls.length).toBe(1);
 });
 
 test("guest restrictions on enrichment preserve suggestions but restrictions on search are reported", async () => {
   const { catalog } = setup(url => url.host === "c.y.qq.com" ? suggestions("song", [placeholder]) : { code: 2001 });
-  expect((await catalog.searchSongs("山",0,20,signal()))[0].title).toBe("预览");
+  expect((await catalog.searchSongs("山",0,20,signal())).rows[0].title).toBe("预览");
   const blocked = setup(() => ({ code: 2001, message: "private" })).catalog;
   const error = await blocked.searchSongs("海",0,20,signal()).catch(reason => reason);
   expect(blocked.describe(error)?.includes("游客")).toBe(true);
@@ -117,7 +118,7 @@ test("album and singer suggestions use separate namespaces and detail request ty
     return envelope({ albumMid: albumMID, singerMid: singerMID, songList: [{ songInfo: item }], totalNum: 156 });
   });
   for (const kind of ["album","artist"] as const) {
-    const found = await catalog.searchCollections("风",kind,0,20,signal());
+    const { rows: found } = await catalog.searchCollections("风",kind,0,20,signal());
     const list = found[0];
     expect(list.kind).toBe(kind);
     expect(catalog.url(kind,list.id)?.endsWith(kind === "album" ? albumMID : singerMID)).toBe(true);
@@ -195,4 +196,86 @@ test("switching sources inside a details callback leaves no song MID behind", as
   const { catalog, client } = setup(() => envelope({ albumMid: albumMID, songList: [{ songInfo: item }] }));
   await fails(catalog.songs(album, signal(), () => { client.cancelAll(); catalog.clear(); }));
   expect(catalog.url("song",77)?.endsWith("/77")).toBe(true);
+});
+
+test("one smartbox request ranks matching labels across groups without caching MIDs or enriching tracks", async () => {
+  const { catalog, calls } = setup(() => success({
+    song: { itemlist: [{ ...placeholder, name: "暮春", singer: "甲" }, { ...placeholder, name: "<em>春</em>日", singer: "乙" }] },
+    singer: { itemlist: [{ name: "春" }, { name: "无关" }] },
+    album: { itemlist: [{ name: "春日" }, { name: "春色" }, { name: "https://invalid.example/春" }] },
+    mv: { itemlist: [{ name: "春天视频" }] },
+  }));
+  expect(await catalog.suggest(" 春 ", signal())).toEqual(["春", "春日", "春色", "暮春"]);
+  expect(calls.length).toBe(1);
+  expect(calls[0].host).toBe("c.y.qq.com");
+  expect(calls[0].searchParams.get("key")).toBe("春");
+  expect(catalog.url("song", 77)?.endsWith("/77")).toBe(true);
+  expect(await catalog.suggest("甲  春", signal())).toEqual(["暮春 甲"]);
+  for (const query of ["", "  ", "分享 https://y.qq.com/n/ryqq/songDetail/1", "长".repeat(129)]) {
+    expect(await catalog.suggest(query, signal())).toEqual([]);
+  }
+  const stop = new AbortController();
+  stop.abort();
+  await expect(catalog.suggest("春", stop.signal)).rejects.toMatchObject({ name: "AbortError" });
+  expect(calls.length).toBe(2);
+});
+
+test("bounded smartbox pages consume hidden entries and retain previews on a conflicting MID or failed details", async () => {
+  const { catalog } = setup((url, { r0 }) => {
+    if (url.host === "c.y.qq.com") return suggestions("song", [
+      placeholder, {}, placeholder, { ...placeholder, id: 78, name: "末首" },
+    ]);
+    return r0.param.song_id === 77 ? { code: 0, r0: success({ track_info: { ...item, mid: singerMID } }) }
+      : { code: 2001 };
+  });
+  let previews = 0;
+  const first = await catalog.searchSongs("歌", 0, 3, signal(), () => { previews++; });
+  expect(first).toMatchObject({ nextOffset: 3, more: true });
+  expect(first.rows.map(song => song.title)).toEqual(["预览"]);
+  expect(catalog.url("song", 77)?.endsWith(songMID)).toBe(true);
+  const last = await catalog.searchSongs("歌", 3, 3, signal(), () => { previews++; });
+  expect(last).toMatchObject({ nextOffset: 4, more: false });
+  expect(last.rows.map(song => song.title)).toEqual(["末首"]);
+  expect(previews).toBe(2);
+});
+
+test("collection cursors follow the received suggestions and locally matched playlist set", async () => {
+  const { catalog } = setup(url => url.host === "c.y.qq.com" ?
+    suggestions("singer", [{ id: 1, name: "甲" }, {}, { id: 3, name: "乙" }]) :
+    envelope({ v_hot: [list, { ...list, title: "无关", content_id: 457 }, { ...list, content_id: 458 }] }));
+  const first = await catalog.searchCollections("云", "artist", 0, 2, signal());
+  expect(first).toMatchObject({ nextOffset: 2, more: true });
+  expect(first.rows.map(item => item.id)).toEqual([1]);
+  const last = await catalog.searchCollections("云", "artist", 2, 2, signal());
+  expect(last).toMatchObject({ nextOffset: 3, more: false });
+  expect(last.rows.map(item => item.id)).toEqual([3]);
+  const match = await catalog.searchCollections("夏", "playlist", 1, 1, signal());
+  expect(match.rows.map(item => item.id)).toEqual([458]);
+  expect(match).toMatchObject({ nextOffset: 2, more: false });
+});
+
+test("song chart navigation omits videos, empty groups and repeated IDs, including on direct links", async () => {
+  const video = { ...rank, recType: 10010, topId: 1 };
+  const one = { ...rank, recType: 10005, topId: 2 };
+  const two = { ...rank, recType: "10005", topId: 3 };
+  const { catalog } = setup((_url, { req }) => req.method === "GetAll" ? envelope({ group: [
+    { groupName: "影像", toplist: [video] }, { groupName: "精选", toplist: [one, one] },
+    { groupName: "人气", toplist: [one, two] },
+  ] }) : envelope({ data: video, songInfoList: [item] }));
+  const home = await catalog.chartHome(signal());
+  expect(home.sections.map(section => section.title)).toEqual(["精选", "人气"]);
+  expect(home.sections.flatMap(section => section.lists.map(list => list.id))).toEqual([chartID(2), chartID(3)]);
+  const charts = await catalog.charts(signal());
+  expect(charts.map(chart => chart.id)).toEqual([chartID(2), chartID(3)]);
+  await fails(catalog.songs({ ...charts[0], id: chartID(1)! }, signal()));
+});
+
+test("completions deduplicate width and case variants, bound output and reject non-search text", () => {
+  const labels = ["x-ray", "Ｘ", "X", "x", "demo x", "unrelated", "x 2", "x 3", "x 4", "x 5", "x 6"];
+  expect(matchingLabels("x", labels.map(label => [label]))).toEqual(["Ｘ", "x-ray", "x 2", "x 3", "x 4", "x 5"]);
+  expect(matchingLabels("x", [["x"], ["X"]])).toEqual(["x"]);
+  for (const value of ["//test.invalid", "https：／／test.invalid/path", "data:text/plain,secret",
+    "file:/private", "mailto:example", "abc\u202eprivate", "<tag>"]) {
+    expect(suggestionText(value)).toBe("");
+  }
 });
