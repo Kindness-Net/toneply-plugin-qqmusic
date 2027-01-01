@@ -1,3 +1,4 @@
+import { matchTrack } from "./matching";
 import type { SourceHost } from "./source";
 import { QQCatalog, shareHosts } from "./catalog";
 import { CatalogClient, CatalogError } from "./transport";
@@ -20,6 +21,9 @@ export default function activate(api: SourceHost) {
       "page.charts": "Song charts", "page.global": "Global charts",
       "巅峰榜": "Top charts", "地区榜": "Regional charts", "特色榜": "Specialty charts", "全球榜": "Global charts",
     } },
+    async findCover(query, signal) {
+      return (await matchTrack(query, signal, catalog.searchSongs.bind(catalog)))?.artwork;
+    },
     actions: {
       async home({ page }, signal) {
         if (page === "charts" || page === "global") return catalog.chartHome(signal, page);
