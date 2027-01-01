@@ -5,6 +5,7 @@ import { CatalogClient, CatalogError } from "./transport";
 
 const pages = [
   { id: "picks", title: "精选推荐" },
+  { id: "artists", title: "热门歌手" },
   { id: "charts", title: "歌曲榜单" },
   { id: "global", title: "全球榜" },
 ] as const;
@@ -19,6 +20,7 @@ export default function activate(api: SourceHost) {
     description: "搜索歌曲、歌单、专辑和歌手，浏览热门与分类歌单、地区榜和全球榜，查看歌曲评论、逐行歌词和译文。听歌请在 QQ 音乐中打开。",
     locales: { en: {
       name: "QQ Music", home: "QQ Music picks", "热门歌单": "Popular playlists",
+      "page.artists": "Top artists", "热门歌手": "Top artists",
       "page.picks": "Featured selections", "精选推荐": "Featured selections",
       "page.charts": "Song charts", "page.global": "Global charts",
       "巅峰榜": "Top charts", "地区榜": "Regional charts", "特色榜": "Specialty charts", "全球榜": "Global charts",
@@ -40,6 +42,10 @@ export default function activate(api: SourceHost) {
       comments: ({ trackId, offset }, signal) => catalog.comments(trackId, offset, signal),
       async home({ page }, signal) {
         if (page === "charts" || page === "global") return catalog.chartHome(signal, page);
+        if (page === "artists") {
+          const lists = await catalog.featuredArtists(signal);
+          return { title: "热门歌手", sections: [{ title: "热门歌手", lists }] };
+        }
         if (page === "picks") {
           const lists = await catalog.recommendations(12, "精选", signal);
           return { title: "精选推荐", sections: [{ title: "精选推荐", lists }] };

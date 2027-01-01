@@ -191,6 +191,24 @@ export class QQCatalog implements SourceCatalog {
       .slice(0, 3).map(({ title, lists }) => ({ title, lists: lists.slice(0, 12) }));
     return { title: global ? "全球榜" : "歌曲榜单", sections };
   }
+  async featuredArtists(signal: AbortSignal) {
+    this.client.assertOnline(signal);
+    const epoch = this.client.epoch;
+    const data = await this.query(call("music.musichallSinger.SingerList", "GetSingerListIndex",
+      { area: -100, sex: -100, genre: -100, index: -100, sin: 0, cur_page: 1 }), signal);
+    this.client.assertOnline(signal, epoch);
+    const artists = new Map<number, CollectionRef>();
+    for (const item of rows(data.singerlist, 200)) {
+      const number = id(item.singer_id), title = text(item.singer_name), token = mid(item.singer_mid);
+      if (!number || !title || artists.has(number)) continue;
+      this.remember("artist", number, token);
+      artists.set(number, { source: "qqmusic", kind: "artist", id: number, title, count: 0,
+        subtitle: text(item.country, 80) || "歌手", artwork: picture(token, "artist") });
+      if (artists.size === 80) break;
+    }
+    return Array.from(artists.values());
+  }
+
   async recommendations(limit: number, category: string | undefined, signal: AbortSignal) {
     this.client.assertOnline(signal);
     const size = limitOf(limit);

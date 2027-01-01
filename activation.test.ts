@@ -126,6 +126,11 @@ test("each localized navigation entry reads a single public catalog feed and lab
         { groupName: "官方", toplist: [{ topId: 92, recType: 10005, title: "人气榜" }] },
         { groupName: "全球榜", toplist: [{ topId: 93, recType: 10005, title: "示例全球榜" }] },
       ] }
+      : method === "GetSingerListIndex" ? { singerlist: [
+        { singer_id: 12, singer_mid: "0000TestSinger", singer_name: "测试歌手", other_name: "private" },
+        { singer_id: 12, singer_mid: "0000OtherToken", singer_name: "重复项" },
+        { singer_id: 0, singer_name: "无效项" },
+      ] }
       : method === "GetRecommendFeed" ? { List: [{ Playlist: { basic: { tid: "94", title: "精选", metadata: "private" } } }] }
       : { v_hot: [{ content_id: 91, title: "来自目录", internal: "private" }] };
     return Response.json({ code: 0, req: { code: 0, data } });
@@ -155,6 +160,11 @@ test("each localized navigation entry reads a single public catalog feed and lab
       const lists = content.sections.flatMap(section => section.lists ?? []);
       expect(lists.length).toBe(1);
       expect(lists[0].source).toBe(provider.key);
+      if (page?.id === "artists") {
+        expect(lists[0]).toMatchObject({ kind: "artist", id: 12, title: "测试歌手" });
+        expect(lists[0].artwork).toContain("0000TestSinger");
+        expect(provider.url!("artist", 12)).toContain("0000TestSinger");
+      }
       expect(JSON.stringify(content)).not.toContain("private");
     }
     const stopped = new AbortController();
@@ -162,7 +172,7 @@ test("each localized navigation entry reads a single public catalog feed and lab
     await expect(home({}, stopped.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(await home({ page: "unknown" }, signal).then(() => true, () => false)).toBe(false);
     expect(calls.map(url => JSON.parse(url.searchParams.get("data")!).req.method))
-      .toEqual(["get_hot_recommend", "GetRecommendFeed", "GetAll", "GetAll"]);
+      .toEqual(["get_hot_recommend", "GetRecommendFeed", "GetSingerListIndex", "GetAll", "GetAll"]);
     cleanup();
     const count = calls.length;
     expect(await home({}, signal).then(() => true, () => false)).toBe(false);
