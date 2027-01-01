@@ -31,7 +31,7 @@ async function today(job: Connection) {
   return result;
 }
 
-export function discovery(job: Connection): Pick<Actions, "daily" | "stationNext" | "stations"> {
+export function discovery(job: Connection): Pick<Required<Actions>, "daily" | "stationNext" | "stations"> {
   return {
     daily: () => today(job),
     stations: () => [{ id: "personal-fm" }],

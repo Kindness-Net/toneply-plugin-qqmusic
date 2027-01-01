@@ -196,7 +196,7 @@ class Collections {
   }
 }
 
-export function cloud(job: Connection): Partial<Actions> {
+export function cloud(job: Connection) {
   const shelf = new Collections(job);
   return {
     playlists: () => shelf.lists(), playlist: p => shelf.open(p.id),
@@ -205,5 +205,5 @@ export function cloud(job: Connection): Partial<Actions> {
     createPlaylist: p => shelf.create(p.name), renamePlaylist: p => shelf.rename(p.id, p.name),
     deletePlaylist: p => shelf.remove(p.id), addToPlaylist: p => shelf.edit(p, true),
     removeFromPlaylist: p => shelf.edit(p, false),
-  };
+  } satisfies Partial<Actions>;
 }
