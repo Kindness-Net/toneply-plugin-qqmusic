@@ -80,13 +80,6 @@ const searches = {
 
 export const categories = ["全部", "精选", "华语", "欧美", "日语", "韩语", "粤语", "国风", "流行", "摇滚", "民谣", "电子", "爵士", "古典", "轻音乐", "影视原声"] as const;
 
-export function artwork(src: string, pixels: number) {
-  const clean = cover(src);
-  if (!clean || !Number.isFinite(pixels)) return "";
-  const size = pixels <= 150 ? 150 : pixels <= 300 ? 300 : 500;
-  return clean.replace(/R300x300M000/, "R" + size + "x" + size + "M000");
-}
-
 export class QQCatalog implements SourceCatalog {
   readonly describe = describe;
   private readonly client: CatalogClient;

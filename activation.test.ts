@@ -135,6 +135,9 @@ test("each localized navigation entry reads a single public catalog feed and lab
     online: key => key === "qqmusic", settingsOpen: () => false, changed() {},
   });
   try {
+    expect(provider.permissions?.network?.map(rule => [rule.host, rule.pathPrefix, ...rule.methods]))
+      .toEqual([["y.gtimg.cn","/music/","GET"],["qpic.y.qq.com","/music_cover/","GET"]]);
+    expect(typeof provider.findCover).toBe("function");
     expect(provider.shareHosts).toEqual(["y.qq.com","i.y.qq.com","m.y.qq.com"]);
     expect(Object.keys(provider.actions!).sort()).toEqual(["comments", "home"]);
     expect(provider.locales?.en.home).toBeDefined();

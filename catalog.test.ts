@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { matchingLabels, suggestionText } from "./suggestions";
-import { artwork, QQCatalog } from "./catalog";
+import { QQCatalog } from "./catalog";
 import { CatalogClient, CatalogError, chartID, type Row } from "./transport";
 import type { CollectionRef } from "./source";
 
@@ -81,8 +81,6 @@ test("full song search returns metadata, cover and credits in a single request w
   expect(result[0].duration).toBe(207);
   expect(result[0].albumID).toBe(301);
   expect(result[0].artwork).toBe("https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMID + ".jpg");
-  expect(artwork(result[0].artwork!, 430).includes("500x500")).toBe(true);
-  expect(artwork("https://example.invalid/test", 100)).toBe("");
   expect(result[2].id).toBe("qqmusic:79");
   expect(/private|secret|media_mid|stream|account/.test(JSON.stringify(result))).toBe(false);
 });

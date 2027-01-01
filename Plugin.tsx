@@ -1,6 +1,6 @@
 import { matchTrack } from "./matching";
 import type { SourceHost } from "./source";
-import { artwork, categories, QQCatalog, shareHosts } from "./catalog";
+import { categories, QQCatalog, shareHosts } from "./catalog";
 import { CatalogClient, CatalogError } from "./transport";
 
 const pages = [
@@ -15,7 +15,7 @@ export default function activate(api: SourceHost) {
   const client = new CatalogClient(() => api.online(key));
   const catalog = new QQCatalog(client);
   const unregister = api.register({
-    runtime: "sources", key, name: "QQ 音乐", shareHosts, catalog, pages, categories, artwork,
+    runtime: "sources", key, name: "QQ 音乐", shareHosts, catalog, pages, categories,
     description: "搜索歌曲、歌单、专辑和歌手，浏览热门与分类歌单、地区榜和全球榜，查看歌曲评论。听歌请在 QQ 音乐中打开。",
     locales: { en: {
       name: "QQ Music", home: "QQ Music picks", "热门歌单": "Popular playlists",
@@ -23,6 +23,11 @@ export default function activate(api: SourceHost) {
       "page.charts": "Song charts", "page.global": "Global charts",
       "巅峰榜": "Top charts", "地区榜": "Regional charts", "特色榜": "Specialty charts", "全球榜": "Global charts",
     } },
+    // The host checks a matched cover against these exact image origins.
+    permissions: { network: [
+      { host: "y.gtimg.cn", pathPrefix: "/music/", methods: ["GET"] },
+      { host: "qpic.y.qq.com", pathPrefix: "/music_cover/", methods: ["GET"] },
+    ] },
     async findCover(query, signal) {
       return (await matchTrack(query, signal, catalog.searchSongs.bind(catalog)))?.artwork;
     },
