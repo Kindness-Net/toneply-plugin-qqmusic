@@ -1,5 +1,6 @@
 import type { CollectionKind, CollectionRef, Link, SourceCatalog, Track } from "./source";
 import { matchingLabels, suggestionText } from "./suggestions";
+import { collectSongs, pageSize } from "./collection";
 import {
   CatalogClient, CatalogError, chartID, chartNumber, describe, distinct, id,
   limitOf, offsetOf, row, rows, shareURL, text, type Row,
@@ -9,7 +10,6 @@ const base = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 const suggestions = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg";
 const web = "https://y.qq.com/n/ryqq/";
 const paths = { song: "songDetail", playlist: "playlist", album: "albumDetail", artist: "singer" } as const;
-const maxSongs = 100;
 export const shareHosts = ["y.qq.com", "i.y.qq.com", "m.y.qq.com"] as const;
 const common = { ct: "19", cv: "1859", uin: "0", format: "json" };
 
@@ -40,7 +40,7 @@ function chart(item: Row): CollectionRef | undefined {
 function playlist(item: Row): CollectionRef | undefined {
   const number = id(item.content_id ?? item.id), title = text(item.title);
   if (!number || !title) return;
-  return { source: "qqmusic", kind: "playlist", id: number, title, count: id(item.songnum) ?? 0,
+  return { source: "qqmusic", kind: "playlist", id: number, title, count: id(item.songnum ?? item.song_num ?? item.song_count) ?? 0,
     subtitle: text(item.host_nick ?? item.username) || "QQ 音乐",
     artwork: cover(item.picurl) ?? cover(item.cover) };
 }
@@ -262,43 +262,53 @@ export class QQCatalog implements SourceCatalog {
     const epoch = this.client.epoch;
     const rank = list.kind === "playlist" ? chartNumber(list.id) : undefined;
     if ((!rank && !id(list.id)) || (list.source !== undefined && list.source !== "qqmusic")) throw new CatalogError("missing");
-    let header: CollectionRef | undefined;
-    let items: Row[];
-    if (rank) {
-      const response = await this.query(call("musicToplist.ToplistInfoServer", "GetDetail",
-        { topid: rank, num: maxSongs, offset: 0 }), signal);
-      header = chart(row(response.data));
-      items = rows(response.songInfoList, 500);
-    } else if (list.kind === "playlist") {
-      const response = await this.query(call("music.srfDissInfo.DissInfo", "CgiGetDiss",
-        { disstid: list.id, onlysong: 0, song_begin: 0, song_num: maxSongs, orderlist: 1, userinfo: 1, tag: 1 }), signal);
-      checkCode(response.code);
-      header = playlist(row(response.dirinfo));
-      items = rows(response.songlist, 500);
-    } else {
-      const album = list.kind === "album";
-      const request = album ? call("music.musichallAlbum.AlbumSongList", "GetAlbumSongList",
-        { albumId: list.id, begin: 0, num: maxSongs, order: 2 }) :
-        call("musichall.song_list_server", "GetSingerSongList", { singerId: list.id, begin: 0, num: maxSongs, order: 1 });
-      const response = await this.query(request, signal);
-      items = rows(response.songList, 500).map(item => row(item.songInfo));
+    const current = () => this.client.assertOnline(signal, epoch);
+    const result = await collectSongs(async (offset, seen) => {
+      let header: CollectionRef | undefined;
+      let items: Row[];
+      if (rank) {
+        const response = await this.query(call("musicToplist.ToplistInfoServer", "GetDetail",
+          { topid: rank, num: pageSize, offset }), signal);
+        header = chart(row(response.data));
+        items = rows(response.songInfoList, 500);
+      } else if (list.kind === "playlist") {
+        const response = await this.query(call("music.srfDissInfo.DissInfo", "CgiGetDiss",
+          { disstid: list.id, onlysong: 0, song_begin: offset, song_num: pageSize, orderlist: 1, userinfo: 1, tag: 1 }), signal);
+        checkCode(response.code);
+        header = playlist(row(response.dirinfo));
+        items = rows(response.songlist, 500);
+      } else {
+        const album = list.kind === "album";
+        const request = album ? call("music.musichallAlbum.AlbumSongList", "GetAlbumSongList",
+          { albumId: list.id, begin: offset, num: pageSize, order: 2 }) :
+          call("musichall.song_list_server", "GetSingerSongList", { singerId: list.id, begin: offset, num: pageSize, order: 1 });
+        const response = await this.query(request, signal);
+        const received = album ? response.albumId : response.singerId;
+        if (received != null && id(received) !== list.id) throw new CatalogError("missing");
+        items = rows(response.songList, 500).map(item => row(item.songInfo));
+        this.client.assertOnline(signal, epoch);
+        const identifier = mid(album ? response.albumMid : response.singerMid);
+        const known = this.mids.get(list.kind + ":" + list.id);
+        if (identifier && known && identifier !== known) throw new CatalogError("missing");
+        this.remember(list.kind, list.id, identifier);
+        const first = items[0] ?? {};
+        const artist = items.flatMap(item => Array.isArray(item.singer) ? item.singer.map(row) : [])
+          .find(item => id(item.id) === list.id);
+        const title = album && id(row(first.album).id) === list.id ? text(row(first.album).name) : text(artist?.name);
+        header = { ...list, title: title || list.title, count: id(response.totalNum ?? response.total) ?? (list.count || Math.min(items.length, pageSize)),
+          artwork: list.artwork ?? picture(identifier, list.kind) };
+      }
+      if (!header || header.id !== list.id) throw new CatalogError("missing");
       this.client.assertOnline(signal, epoch);
-      const identifier = mid(album ? response.albumMid : response.singerMid);
-      const known = this.mids.get(list.kind + ":" + list.id);
-      if (identifier && known && identifier !== known) throw new CatalogError("missing");
-      this.remember(list.kind, list.id, identifier);
-      const first = items[0] ?? {};
-      const artist = items.flatMap(item => Array.isArray(item.singer) ? item.singer.map(row) : [])
-        .find(item => id(item.id) === list.id);
-      const title = album && id(row(first.album).id) === list.id ? text(row(first.album).name) : text(artist?.name);
-      header = { ...list, title: title || list.title, count: id(response.totalNum) ?? items.length,
-        artwork: list.artwork ?? picture(identifier, list.kind) };
-    }
-    if (!header || header.id !== list.id) throw new CatalogError("missing");
-    this.client.assertOnline(signal, epoch);
-    details?.({ ...list, ...header, source: "qqmusic", artwork: header.artwork ?? list.artwork });
-    this.client.assertOnline(signal, epoch);
-    return this.tracks(items.slice(0, maxSongs));
+      if (!offset) {
+        details?.({ ...list, ...header, source: "qqmusic", artwork: header.artwork ?? list.artwork });
+        current();
+      }
+      const entries = items.slice(0, pageSize);
+      return { raw: entries.length, total: header.count || list.count, tracks: this.tracks(entries.filter(item => !seen.has("qqmusic:" + id(item.id)))) };
+    }, current);
+    current();
+    return result;
   }
 
   private async lookup(token: string | number, signal: AbortSignal) {

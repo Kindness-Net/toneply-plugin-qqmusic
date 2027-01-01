@@ -279,3 +279,39 @@ test("completions deduplicate width and case variants, bound output and reject n
     expect(suggestionText(value)).toBe("");
   }
 });
+
+test("large playlists, charts, artists and albums page raw positions in provider order", async () => {
+  for (const kind of ["playlist", "chart", "album", "artist"]) {
+    const offsets: number[] = [];
+    const { catalog } = setup((_url, { req }) => {
+      const offset = Number(req.param.song_begin ?? req.param.offset ?? req.param.begin);
+      offsets.push(offset);
+      const songs = Array.from({ length: offset < 200 ? 100 : 2 }, (_, i) => ({
+        ...item, id: offset === 100 && i === 0 ? 100 : offset + i + 1,
+      }));
+      if (!offset) songs[4].id = 0;
+      if (kind === "playlist") return envelope({ code: 0, dirinfo: { id: 456, title: list.title, songnum: 202 }, songlist: songs });
+      if (kind === "chart") return envelope({ data: { ...rank, totalNum: 202 }, songInfoList: songs });
+      return envelope({ totalNum: 202, songList: songs.map(songInfo => ({ songInfo })) });
+    });
+    const rows = await catalog.songs(kind === "album" ? album : kind === "artist" ? { ...album, kind, id: singer.id } :
+      { ...album, kind: "playlist", id: kind === "chart" ? chartID(456)! : 456 }, signal());
+    expect(offsets).toEqual([0, 100, 200]);
+    expect(rows.length).toBe(200);
+    expect(rows[199].id).toBe("qqmusic:202");
+  }
+});
+
+test("a missing, changed or repeated second page never starts unbounded lookups", async () => {
+  const songList = Array.from({ length: 100 }, (_, i) => ({ songInfo: { ...item, id: i + 1 } }));
+  const repeated = setup(() => envelope({ totalNum: 900, songList }));
+  expect((await repeated.catalog.songs(album, signal())).length).toBe(100);
+  expect(repeated.calls.length).toBe(2);
+  const wrong = setup((_url, { req }) => envelope({ albumId: req.param.begin ? 302 : 301, totalNum: 200, songList }));
+  await fails(wrong.catalog.songs(album, signal()));
+  const stop = new AbortController();
+  const aborted = setup(() => envelope({ totalNum: 900, songList }));
+  const error = await aborted.catalog.songs(album, stop.signal, () => stop.abort()).catch(error => error);
+  expect(error.name).toBe("AbortError");
+  expect(aborted.calls.length).toBe(1);
+});
