@@ -16,7 +16,7 @@ export default function activate(api: SourceHost) {
   const catalog = new QQCatalog(client);
   const unregister = api.register({
     runtime: "sources", key, name: "QQ 音乐", shareHosts, catalog, pages, categories,
-    description: "搜索歌曲、歌单、专辑和歌手，浏览热门与分类歌单、地区榜和全球榜，查看歌曲评论。听歌请在 QQ 音乐中打开。",
+    description: "搜索歌曲、歌单、专辑和歌手，浏览热门与分类歌单、地区榜和全球榜，查看歌曲评论、逐行歌词和译文。听歌请在 QQ 音乐中打开。",
     locales: { en: {
       name: "QQ Music", home: "QQ Music picks", "热门歌单": "Popular playlists",
       "page.picks": "Featured selections", "精选推荐": "Featured selections",
@@ -28,6 +28,11 @@ export default function activate(api: SourceHost) {
       { host: "y.gtimg.cn", pathPrefix: "/music/", methods: ["GET"] },
       { host: "qpic.y.qq.com", pathPrefix: "/music_cover/", methods: ["GET"] },
     ] },
+    lyrics: (track, signal) => catalog.lyrics(track.id, signal),
+    async findLyrics(query, signal) {
+      const match = await matchTrack(query, signal, catalog.searchSongs.bind(catalog));
+      if (match) return catalog.lyrics(match.id, signal);
+    },
     async findCover(query, signal) {
       return (await matchTrack(query, signal, catalog.searchSongs.bind(catalog)))?.artwork;
     },

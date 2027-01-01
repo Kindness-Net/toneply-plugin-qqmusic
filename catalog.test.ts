@@ -364,3 +364,35 @@ test("a source switch clears comment cursors and refusal never requests another 
   await fails(blocked.catalog.comments("qqmusic:77", 0, signal()));
   expect(blocked.calls.length).toBe(1);
 });
+
+test("lyrics use the exact cached MID, request only timed text and preserve translation boundaries", async () => {
+  const { catalog, calls } = setup((_url, { req }) => {
+    if (req.method === "DoSearchForQQMusicDesktop") return results(req, [item]);
+    expect(req.method).toBe("GetPlayLyricInfo");
+    expect(req.param).toMatchObject({ songMID: songMID, qrc: 0, trans: 1, crypt: 0 });
+    return envelope({ songMID, lyric: btoa("[00:01.20]A\n[00:03.00]B\n[00:05.00]"),
+      trans: "[00:01.20]甲\n[00:03.00]乙" });
+  });
+  await catalog.searchSongs("示例", 0, 12, signal());
+  const doc = await catalog.lyrics("qqmusic:77", signal());
+  expect(doc?.index(0)).toBe(-1);
+  expect(doc?.index(1.2)).toBe(0);
+  expect(doc?.lines[1]).toMatchObject({ text: "B", translation: "乙" });
+  expect(doc?.nextBoundary(2)).toBe(3);
+  expect(doc?.index(5)).toBe(-1);
+  expect(calls.length).toBe(2);
+});
+
+test("restored tracks resolve once by numeric ID and never substitute another recording", async () => {
+  for (const unavailable of [{ crypt: 1, lyric: "[00:01]A" }, { lyric: "%%%%" }, { lyric: "plain" }]) {
+    const { catalog, calls } = setup((_url, { req }) => req.method === "get_song_detail_yqq"
+      ? envelope({ track_info: item }) : envelope(unavailable));
+    await fails(catalog.lyrics("netease:77", signal()));
+    expect(await catalog.lyrics("qqmusic:77", signal())).toBeUndefined();
+    expect(calls.length).toBe(2);
+  }
+  const mismatch = setup((_url, { req }) => req.method === "get_song_detail_yqq"
+    ? envelope({ track_info: item }) : envelope({ songMID: albumMID, lyric: "[00:00.10]A" }));
+  await fails(mismatch.catalog.lyrics("qqmusic:77", signal()));
+  expect(mismatch.calls.length).toBe(2);
+});

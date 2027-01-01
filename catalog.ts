@@ -1,6 +1,7 @@
 import type { CollectionKind, CollectionRef, Link, SourceCatalog, Track } from "./source";
 import { matchingLabels, suggestionText } from "./suggestions";
-import { CommentReader } from "./comments";
+import { CommentReader, songID } from "./comments";
+import { timedLyrics } from "./qqLyrics";
 import { collectSongs, pageSize } from "./collection";
 import {
   CatalogClient, CatalogError, chartID, chartNumber, describe, distinct, id,
@@ -131,6 +132,25 @@ export class QQCatalog implements SourceCatalog {
   }
   private async query(request: Row, signal: AbortSignal) {
     return result((await this.request({ req: request }, signal)).req);
+  }
+
+  async lyrics(trackId: string, signal: AbortSignal) {
+    this.client.assertOnline(signal);
+    const epoch = this.client.epoch, number = songID(trackId);
+    const cacheKey = "song:" + number;
+    if (!this.mids.has(cacheKey)) {
+      await this.lookup(number, signal);
+      this.client.assertOnline(signal, epoch);
+    }
+    const token = this.mids.get(cacheKey);
+    if (!token) return;
+    const data = await this.query(call("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", {
+      songMID: token, interval: 0, songName: "", singerName: "", albumName: "",
+      ct: 19, cv: 2111, type: 0, crypt: 0, qrc: 0, trans: 1, roma: 0,
+      lrc_t: 0, qrc_t: 0, trans_t: 0, roma_t: 0,
+    }), signal);
+    this.client.assertOnline(signal, epoch);
+    return timedLyrics(data, token);
   }
 
   async comments(trackId: string, offset: number, signal: AbortSignal) {

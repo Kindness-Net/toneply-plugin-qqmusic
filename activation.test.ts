@@ -18,7 +18,8 @@ test("activation is lazy, offline access is blocked, cleanup fully detaches the 
     expect(provider.key).toBe("qqmusic");
     expect(provider.runtime).toBe("sources");
     expect(provider.resolve).toBeUndefined();
-    expect(provider.lyrics).toBeUndefined();
+    expect(typeof provider.lyrics).toBe("function");
+    expect(typeof provider.findLyrics).toBe("function");
     expect(provider.account).toBeUndefined();
     expect(provider.url?.("album", 42)).toBeDefined();
     expect(typeof provider.catalog?.suggest).toBe("function");
