@@ -125,6 +125,7 @@ test("each localized navigation entry reads a single public catalog feed and lab
         { groupName: "官方", toplist: [{ topId: 92, recType: 10005, title: "人气榜" }] },
         { groupName: "全球榜", toplist: [{ topId: 93, recType: 10005, title: "示例全球榜" }] },
       ] }
+      : method === "GetRecommendFeed" ? { List: [{ Playlist: { basic: { tid: "94", title: "精选", metadata: "private" } } }] }
       : { v_hot: [{ content_id: 91, title: "来自目录", internal: "private" }] };
     return Response.json({ code: 0, req: { code: 0, data } });
   };
@@ -157,7 +158,7 @@ test("each localized navigation entry reads a single public catalog feed and lab
     await expect(home({}, stopped.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(await home({ page: "unknown" }, signal).then(() => true, () => false)).toBe(false);
     expect(calls.map(url => JSON.parse(url.searchParams.get("data")!).req.method))
-      .toEqual(["get_hot_recommend", "GetAll", "GetAll"]);
+      .toEqual(["get_hot_recommend", "GetRecommendFeed", "GetAll", "GetAll"]);
     cleanup();
     const count = calls.length;
     expect(await home({}, signal).then(() => true, () => false)).toBe(false);

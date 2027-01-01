@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { matchingLabels, suggestionText } from "./suggestions";
-import { QQCatalog } from "./catalog";
+import { artwork, QQCatalog } from "./catalog";
 import { CatalogClient, CatalogError, chartID, type Row } from "./transport";
 import type { CollectionRef } from "./source";
 
@@ -18,7 +18,13 @@ const list = { content_id: 456, title: "夏夜", cover: "http://qpic.y.qq.com/mu
 const placeholder = { id: 77, mid: songMID, name: "预览", singer: "林甲" };
 const success = (data: Row) => ({ code: 0, data });
 const envelope = (data: Row) => ({ code: 0, req: success(data) });
-const suggestions = (kind: string, itemlist: Row[]) => success({ [kind]: { itemlist } });
+function results(req: Request, items: Row[]) {
+  const { page_num, num_per_page, search_type } = req.param;
+  const group = ["song", "singer", "album", "songlist"][Number(search_type)];
+  const start = (Number(page_num) - 1) * Number(num_per_page);
+  const list = items.slice(start, start + Number(num_per_page));
+  return envelope({ code: 0, meta: { curpage: page_num, sum: items.length }, body: { [group]: { list } } });
+}
 type Request = { method: string; module: string; param: Row };
 function setup(respond: (url: URL, body: Record<string, Request>) => unknown) {
   const calls: URL[] = [];
@@ -59,61 +65,64 @@ test("ranks and playlists with the same number use distinct IDs, methods and num
   expect(params[1].song_num).toBe(100);
 });
 
-test("song suggestions arrive first with one bounded detail batch and stable ordering", async () => {
-  let batch: number[] = [], preview = "";
-  const { catalog, calls } = setup((url, body) => {
-    if (url.host === "c.y.qq.com") return suggestions("song", Array.from({ length: 10 }, (_, i) => ({ ...placeholder, id: i + 77 })));
-    batch = Object.keys(body).filter(k => /^r\d+$/.test(k)).map(k => Number(body[k].param.song_id));
-    return { code: 0, r0: success({ track_info: item }), r1: { code: 2001 }, r2: success({ track_info: item }) };
+test("full song search returns metadata, cover and credits in a single request without a media URL", async () => {
+  let preview = "";
+  const { catalog, calls } = setup((_url, { req }) => {
+    expect(req.method).toBe("DoSearchForQQMusicDesktop");
+    expect(req.param.query).toBe("春 & 夏");
+    return results(req, Array.from({ length: 10 }, (_, i) => ({ ...item, id: i + 77 })));
   });
-  const { rows: result } = await catalog.searchSongs(" 春 & 夏 ",0,10,signal(), values => { preview = values[0].title; });
-  expect(calls.length).toBe(2);
-  expect(calls[0].searchParams.get("key")).toBe("春 & 夏");
-  expect(calls[1].host).toBe("u.y.qq.com");
-  expect(batch).toEqual([77,78,79,80,81,82]);
-  expect(preview).toBe("预览");
+  const { rows: result } = await catalog.searchSongs(" 春 & 夏 ", 0, 10, signal(), values => { preview = values[0].title; });
+  expect(calls.length).toBe(1);
+  expect(calls[0].host).toBe("u.y.qq.com");
+  expect(preview).toBe(item.title);
   expect(result.length).toBe(10);
-  expect(result[0].title).toBe("一隅");
   expect(result[0].artist).toBe("林甲 / 乙");
   expect(result[0].duration).toBe(207);
   expect(result[0].albumID).toBe(301);
   expect(result[0].artwork).toBe("https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMID + ".jpg");
-  expect(result[1].title).toBe("预览");
+  expect(artwork(result[0].artwork!, 430).includes("500x500")).toBe(true);
+  expect(artwork("https://example.invalid/test", 100)).toBe("");
   expect(result[2].id).toBe("qqmusic:79");
   expect(/private|secret|media_mid|stream|account/.test(JSON.stringify(result))).toBe(false);
 });
 
-test("public playlist filtering stays local and no query reaches the editorial feed", async () => {
-  const { catalog, calls } = setup(() => envelope({ v_hot: [list, { ...list, content_id: 457, title: "山海" }] }));
+test("playlist search targets the requested text and only returns public metadata", async () => {
+  const { catalog, calls } = setup((_url, { req }) => {
+    expect(req.param.search_type).toBe(3);
+    expect(req.param.query).toBe("夏夜");
+    return results(req, [{ dissid: "456", dissname: "夏夜", creator: { name: "甲", qq: "private" }, song_count: "24" }]);
+  });
   const { rows: found } = await catalog.searchCollections("夏夜","playlist",0,20,signal());
-  expect(found.map(row => row.id)).toEqual([456]);
-  expect(decodeURIComponent(calls[0].href).includes("夏夜")).toBe(false);
+  expect(found[0]).toMatchObject({ id: 456, subtitle: "甲", count: 24 });
+  expect(JSON.stringify(found)).not.toContain("private");
   expect(await catalog.searchCollections("","playlist",0,20,signal())).toEqual({ rows: [], nextOffset: 0, more: false });
-  expect(await catalog.searchSongs("词",30,10,signal())).toEqual({ rows: [], nextOffset: 30, more: false });
+  expect(await catalog.searchSongs("词",30,0,signal())).toEqual({ rows: [], nextOffset: 30, more: false });
   expect(calls.length).toBe(1);
 });
 
-test("guest restrictions on enrichment preserve suggestions but restrictions on search are reported", async () => {
-  const { catalog } = setup(url => url.host === "c.y.qq.com" ? suggestions("song", [placeholder]) : { code: 2001 });
-  expect((await catalog.searchSongs("山",0,20,signal())).rows[0].title).toBe("预览");
-  const blocked = setup(() => ({ code: 2001, message: "private" })).catalog;
-  const error = await blocked.searchSongs("海",0,20,signal()).catch(reason => reason);
-  expect(blocked.describe(error)?.includes("游客")).toBe(true);
+test("provider refusal is final at every response layer", async () => {
+  for (const reply of [{ code: 2001 }, { code: 0, req: { code: 403 } }, envelope({ code: 401 })]) {
+    const { catalog, calls } = setup(() => reply);
+    const error = await catalog.searchSongs("海",0,20,signal()).catch(reason => reason);
+    expect(catalog.describe(error)?.includes("游客")).toBe(true);
+    expect(calls.length).toBe(1);
+  }
 });
 
-test("deactivation from the partial callback cannot trigger enrichment after rapid re-enable", async () => {
-  const { client, catalog, calls } = setup(() => suggestions("song", [placeholder]));
+test("deactivation from the results callback clears share metadata and prevents late delivery", async () => {
+  const { client, catalog, calls } = setup((_url, { req }) => results(req, [item]));
   await fails(catalog.searchSongs("春",0,10,signal(), () => { client.cancelAll(); catalog.clear(); }));
   expect(calls.length).toBe(1);
   expect(catalog.url("song", 77)?.endsWith("/77")).toBe(true);
 });
 
-test("album and singer suggestions use separate namespaces and detail request types", async () => {
+test("album and singer searches use separate namespaces and detail request types", async () => {
   const methods: string[] = [];
   const { catalog } = setup((url, { req }) => {
-    if (url.host === "c.y.qq.com") return success({
-      singer: { itemlist: [singer] }, album: { itemlist: [{ id: 301, name: "风", mid: albumMID, singer: "甲" }] },
-    });
+    if (req.method === "DoSearchForQQMusicDesktop") return results(req, req.param.search_type === 1
+      ? [{ singerID: "102", singerName: "林甲", singerMID, songNum: "24" }]
+      : [{ albumID: 301, albumName: "风", albumMID, singerName: "甲", song_count: 20 }]);
     methods.push(req.method);
     return envelope({ albumMid: albumMID, singerMid: singerMID, songList: [{ songInfo: item }], totalNum: 156 });
   });
@@ -173,8 +182,8 @@ test("numeric links round-trip and ambiguous or foreign links never reach the ne
 test("mismatched collection response never populates the target page", async () => {
   const { catalog } = setup(() => envelope({ code: 0, dirinfo: { id: 223, title: "错误" }, songlist: [item] }));
   await fails(catalog.songs({ ...album, kind: "playlist" },signal()));
-  const { catalog: wrongMID } = setup((url) => url.host === "c.y.qq.com"
-    ? suggestions("album", [{ id: 301, mid: albumMID, name: "风" }])
+  const { catalog: wrongMID } = setup((_url, { req }) => req.method === "DoSearchForQQMusicDesktop"
+    ? results(req, [{ albumID: 301, albumMID, albumName: "风" }])
     : envelope({ albumMid: singerMID, songList: [{ songInfo: item }] }));
   await wrongMID.searchCollections("风","album",0,2,signal());
   await fails(wrongMID.songs(album,signal()));
@@ -220,29 +229,26 @@ test("one smartbox request ranks matching labels across groups without caching M
   expect(calls.length).toBe(2);
 });
 
-test("bounded smartbox pages consume hidden entries and retain previews on a conflicting MID or failed details", async () => {
-  const { catalog } = setup((url, { r0 }) => {
-    if (url.host === "c.y.qq.com") return suggestions("song", [
-      placeholder, {}, placeholder, { ...placeholder, id: 78, name: "末首" },
-    ]);
-    return r0.param.song_id === 77 ? { code: 0, r0: success({ track_info: { ...item, mid: singerMID } }) }
-      : { code: 2001 };
-  });
-  let previews = 0;
-  const first = await catalog.searchSongs("歌", 0, 3, signal(), () => { previews++; });
+test("pages count hidden and duplicate rows and can cross a non-aligned boundary", async () => {
+  const { catalog } = setup((_url, { req }) => results(req, [
+    item, {}, { ...item, mid: singerMID }, { ...item, id: 78, title: "末首" },
+  ]));
+  const first = await catalog.searchSongs("歌", 0, 3, signal());
   expect(first).toMatchObject({ nextOffset: 3, more: true });
-  expect(first.rows.map(song => song.title)).toEqual(["预览"]);
+  expect(first.rows.map(song => song.title)).toEqual(["一隅"]);
   expect(catalog.url("song", 77)?.endsWith(songMID)).toBe(true);
-  const last = await catalog.searchSongs("歌", 3, 3, signal(), () => { previews++; });
+  const last = await catalog.searchSongs("歌", 3, 3, signal());
   expect(last).toMatchObject({ nextOffset: 4, more: false });
   expect(last.rows.map(song => song.title)).toEqual(["末首"]);
-  expect(previews).toBe(2);
+  const split = await catalog.searchSongs("歌", 2, 3, signal());
+  expect(split.rows.map(song => song.id)).toEqual(["qqmusic:77", "qqmusic:78"]);
+  expect(split).toMatchObject({ nextOffset: 4, more: false });
 });
 
-test("collection cursors follow the received suggestions and locally matched playlist set", async () => {
-  const { catalog } = setup(url => url.host === "c.y.qq.com" ?
-    suggestions("singer", [{ id: 1, name: "甲" }, {}, { id: 3, name: "乙" }]) :
-    envelope({ v_hot: [list, { ...list, title: "无关", content_id: 457 }, { ...list, content_id: 458 }] }));
+test("collection cursors follow raw results for artists and playlists", async () => {
+  const { catalog } = setup((_url, { req }) => results(req, req.param.search_type === 1
+    ? [{ singerID: 1, singerName: "甲" }, {}, { singerID: 3, singerName: "乙" }]
+    : [{ dissid: 456, dissname: "甲" }, { dissid: 458, dissname: "乙" }]));
   const first = await catalog.searchCollections("云", "artist", 0, 2, signal());
   expect(first).toMatchObject({ nextOffset: 2, more: true });
   expect(first.rows.map(item => item.id)).toEqual([1]);
@@ -252,6 +258,17 @@ test("collection cursors follow the received suggestions and locally matched pla
   const match = await catalog.searchCollections("夏", "playlist", 1, 1, signal());
   expect(match.rows.map(item => item.id)).toEqual([458]);
   expect(match).toMatchObject({ nextOffset: 2, more: false });
+});
+
+test("curated playlists exclude external image hosts and unrecognized categories", async () => {
+  const { catalog, calls } = setup(() => envelope({ List: [{ Playlist: { basic: {
+    tid: "2345", title: "流行", song_cnt: 32, creator: { nick: "甲" },
+    cover: { default_url: "https://invalid.example/a.jpg", medium_url: list.cover },
+  } } }] }));
+  const picks = await catalog.recommendations(10, "精选", signal());
+  expect(picks[0]).toMatchObject({ id: 2345, subtitle: "甲", count: 32, artwork: "https://qpic.y.qq.com/music_cover/Ab_c-d/600" });
+  await fails(catalog.recommendations(10, "未知", signal()));
+  expect(calls.length).toBe(1);
 });
 
 test("song chart navigation omits videos, empty groups and repeated IDs, including on direct links", async () => {

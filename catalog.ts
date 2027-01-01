@@ -73,12 +73,17 @@ function result(envelope: unknown) {
   return row(response.data);
 }
 
-// Smartbox and the public editorial feed each return one bounded list.
-// Page that list before projecting IDs, so rejected rows still count.
-function page<T>(items: T[], start: number, size: number) {
-  const rows = items.slice(start, start + size);
-  const nextOffset = start + rows.length;
-  return { rows, nextOffset, more: nextOffset < items.length };
+const searches = {
+  song: [0, "song"], artist: [1, "singer"], album: [2, "album"], playlist: [3, "songlist"],
+} as const;
+
+export const categories = ["全部", "精选", "华语", "欧美", "日语", "韩语", "粤语", "国风", "流行", "摇滚", "民谣", "电子", "爵士", "古典", "轻音乐", "影视原声"] as const;
+
+export function artwork(src: string, pixels: number) {
+  const clean = cover(src);
+  if (!clean || !Number.isFinite(pixels)) return "";
+  const size = pixels <= 150 ? 150 : pixels <= 300 ? 300 : 500;
+  return clean.replace(/R300x300M000/, "R" + size + "x" + size + "M000");
 }
 
 export class QQCatalog implements SourceCatalog {
@@ -161,10 +166,23 @@ export class QQCatalog implements SourceCatalog {
       .slice(0, 3).map(({ title, lists }) => ({ title, lists: lists.slice(0, 12) }));
     return { title: global ? "全球榜" : "歌曲榜单", sections };
   }
-  async recommendations(limit: number, _category: string | undefined, signal: AbortSignal) {
+  async recommendations(limit: number, category: string | undefined, signal: AbortSignal) {
     this.client.assertOnline(signal);
     const size = limitOf(limit);
     if (!size) return [];
+    if (category === "精选") {
+      const feed = await this.query(call("music.playlist.PlaylistSquare", "GetRecommendFeed",
+        { From: 0, Size: Math.min(size, 60) }), signal);
+      return distinct(rows(feed.List, 100).map(item => {
+        const basic = row(row(item.Playlist).basic), image = row(basic.cover);
+        return playlist({ id: basic.tid, title: basic.title, username: row(basic.creator).nick, songnum: basic.song_cnt,
+          cover: cover(image.default_url) ?? cover(image.medium_url) ?? cover(image.small_url) });
+      })).slice(0, size);
+    }
+    if (category && category !== "全部") {
+      if (!categories.some(value => value === category)) throw new CatalogError("missing");
+      return (await this.searchCollections(category, "playlist", 0, size, signal)).rows;
+    }
     const data = await this.query(call("playlist.HotRecommendServer", "get_hot_recommend", { async: 1, cmd: 2 }), signal);
     return distinct(rows(data.v_hot, 100).map(playlist)).slice(0, size);
   }
@@ -184,75 +202,74 @@ export class QQCatalog implements SourceCatalog {
     const data = await this.smartbox(query, signal);
     this.client.assertOnline(signal, epoch);
     // One smartbox response contains all three groups. Never resolve MIDs or
-    // request the optional full-search detail batch while the user is typing.
+    // send a full search while the user is typing.
     const records = ["song", "singer", "album"].flatMap(kind =>
       rows(row(data[kind]).itemlist ?? [], 100).slice(0, 8)
         .map(item => [text(item.name) || text(item.title), text(item.singer)]));
     return matchingLabels(query, records);
   }
 
-  private async searchItems(keyword: string, kind: "artist" | "album" | "song", offset: number, limit: number, signal: AbortSignal) {
+  private async searchItems(keyword: string, kind: Link["kind"], offset: number, limit: number, signal: AbortSignal) {
     this.client.assertOnline(signal);
-    const query = text(keyword, 128), start = offsetOf(offset), size = limitOf(limit);
-    if (!query || !size || start >= 30) return page<Row>([], start, size);
-    const data = await this.smartbox(query, signal);
-    const group = row(data[kind === "artist" ? "singer" : kind]);
-    return page(rows(group.itemlist ?? [], 100).slice(0, 30), start, size);
+    const epoch = this.client.epoch;
+    const query = text(keyword, 128), start = offsetOf(offset), size = Math.min(limitOf(limit), 30);
+    if (!query || !size) return { rows: [] as Row[], nextOffset: start, more: false };
+    const [type, group] = searches[kind];
+    const read = async (page: number) => {
+      const data = await this.query(call("music.search.SearchCgiService", "DoSearchForQQMusicDesktop",
+        { query, search_type: type, page_num: page, num_per_page: size }), signal);
+      this.client.assertOnline(signal, epoch);
+      if (data.code != null) checkCode(data.code);
+      const meta = row(data.meta);
+      if (meta.curpage != null && id(meta.curpage) !== page) throw new CatalogError();
+      const values = row(row(data.body)[group]).list;
+      if (values == null && Number(meta.sum) !== 0) throw new CatalogError();
+      const entries = rows(values ?? [], 100).slice(0, size);
+      const total = id(meta.sum);
+      const more = !!entries.length && (meta.nextpage != null ? Number(meta.nextpage) > page :
+        total ? (page - 1) * size + entries.length < total : entries.length === size);
+      return { entries, more };
+    };
+    const page = Math.floor(start / size) + 1;
+    const first = await read(page);
+    const items = first.entries.slice(start % size);
+    let more = first.more;
+    // A caller may change the requested page length. Fill a split range with
+    // at most one adjacent request, never by reissuing it under a new identity.
+    if (more && start % size && first.entries.length === size) {
+      const second = await read(page + 1);
+      const need = size - items.length;
+      items.push(...second.entries.slice(0, need));
+      more = second.entries.length > need || second.more;
+    }
+    const nextOffset = start + items.length;
+    return { rows: items, nextOffset, more: items.length > 0 && more && nextOffset <= 100_000 };
   }
 
   async searchSongs(keyword: string, offset: number, limit: number, signal: AbortSignal, partial?: (songs: Track[]) => void) {
     const epoch = this.client.epoch;
-    const { rows: items, ...cursor } = await this.searchItems(keyword, "song", offset, limit, signal);
+    const { rows, ...cursor } = await this.searchItems(keyword, "song", offset, limit, signal);
     this.client.assertOnline(signal, epoch);
-    const songs = this.tracks(items);
-    if (!songs.length) return { rows: songs, ...cursor };
-    partial?.(songs);
+    const songs = this.tracks(rows);
+    if (songs.length) partial?.(songs);
     this.client.assertOnline(signal, epoch);
-    // The public suggestion list has no album or duration. Enrich its first
-    // results with one bounded batch, preserving order even on partial errors.
-    const batch: Row = {};
-    songs.slice(0, 6).forEach((item, i) => { batch["r" + i] = songRequest(Number(item.id.slice(8))); });
-    try {
-      const response = await this.request(batch, signal);
-      this.client.assertOnline(signal, epoch);
-      const enriched = songs.map((item, i) => {
-        const data = row(response["r" + i]);
-        if (data.code !== 0) return item;
-        const info = row(row(data.data).track_info);
-        const number = Number(item.id.slice(8));
-        const known = this.mids.get("song:" + number);
-        if (id(info.id) !== number || (known && info.mid != null && mid(info.mid) !== known)) return item;
-        return this.project(info) ?? item;
-      });
-      return { rows: enriched, ...cursor };
-    } catch {
-      this.client.assertOnline(signal, epoch);
-      return { rows: songs, ...cursor };
-    }
+    return { rows: songs, ...cursor };
   }
 
   async searchCollections(keyword: string, kind: CollectionKind, offset: number, limit: number, signal: AbortSignal) {
     const epoch = this.client.epoch;
-    if (kind === "playlist") {
-      // The guest API returns no playlist search results. Search the public
-      // editorial selection locally without transmitting a private query.
-      this.client.assertOnline(signal);
-      const query = text(keyword, 128).toLowerCase();
-      const start = offsetOf(offset), size = limitOf(limit);
-      if (!query || !size || start >= 100) return page<CollectionRef>([], start, size);
-      const picks = await this.recommendations(100, undefined, signal);
-      this.client.assertOnline(signal, epoch);
-      const matches = picks.filter(list => (list.title + " " + list.subtitle).toLowerCase().includes(query));
-      return page(matches, start, size);
-    }
-    const { rows: items, ...cursor } = await this.searchItems(keyword, kind, offset, limit, signal);
+    const { rows, ...cursor } = await this.searchItems(keyword, kind, offset, limit, signal);
     this.client.assertOnline(signal, epoch);
-    const lists = distinct(items.map((item): CollectionRef | undefined => {
-      const number = id(item.id), title = text(item.name);
+    const lists = distinct(rows.map((item): CollectionRef | undefined => {
+      if (kind === "playlist") return playlist({ id: item.dissid, title: item.dissname, cover: item.imgurl,
+        username: row(item.creator).name, songnum: item.song_count });
+      const prefix = kind === "artist" ? "singer" : "album";
+      const number = id(item[prefix + "ID"]), title = text(item[prefix + "Name"]);
+      const token = mid(item[prefix + "MID"]);
       if (!number || !title) return;
-      this.remember(kind, number, item.mid);
-      return { source: "qqmusic", kind, id: number, title, subtitle: kind === "artist" ? "歌手" : text(item.singer) || "专辑",
-        count: 0, artwork: cover(item.pic) ?? picture(item.mid, kind) };
+      this.remember(kind, number, token);
+      return { source: "qqmusic", kind, id: number, title, subtitle: kind === "artist" ? "歌手" : text(item.singerName) || "专辑",
+        count: id(item.song_count ?? item.songNum) ?? 0, artwork: picture(token, kind) ?? cover(item[prefix + "Pic"]) };
     }));
     return { rows: lists, ...cursor };
   }
