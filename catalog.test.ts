@@ -408,3 +408,30 @@ test("a full album page without a live total continues past a stale search count
   expect(calls.length).toBe(2);
   expect(result[100]?.id).toBe("qqmusic:101");
 });
+
+test("late replies cannot overwrite a refreshed comment cursor or recreate one after cleanup", async () => {
+  for (const reset of [false, true]) {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const requests: Row[] = [];
+    const catalog = new QQCatalog(new CatalogClient(() => true, async url => {
+      const { req } = JSON.parse(new URL(url).searchParams.get("data")!);
+      const index = requests.push(req.param);
+      if (index === 1) await wait;
+      return Response.json(envelope({ TotalVer: "version" + index, CommentList: { HasMore: 1,
+        Comments: [{ CmId: "comment" + index, Content: "测试", SeqNo: "seq" + index }] } }));
+    }));
+    const old = catalog.comments("qqmusic:77", 0, signal());
+    if (reset) catalog.clear();
+    else await catalog.comments("qqmusic:77", 0, signal());
+    release();
+    await expect(old).rejects.toMatchObject({ name: "AbortError" });
+    if (reset) {
+      await fails(catalog.comments("qqmusic:77", 1, signal()));
+      expect(requests.length).toBe(1);
+    } else {
+      await catalog.comments("qqmusic:77", 1, signal());
+      expect(requests[2]).toMatchObject({ LastTotalVer: "version2", LastCommentSeqNo: "seq2" });
+    }
+  }
+});

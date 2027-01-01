@@ -156,11 +156,9 @@ export class QQCatalog implements SourceCatalog {
   async comments(trackId: string, offset: number, signal: AbortSignal) {
     this.client.assertOnline(signal);
     const epoch = this.client.epoch;
-    return this.reader.read(trackId, offset, async params => {
-      const data = await this.query(call("music.globalComment.CommentRead", "GetNewCommentList", params), signal);
-      this.client.assertOnline(signal, epoch);
-      return data;
-    });
+    return this.reader.read(trackId, offset,
+      params => this.query(call("music.globalComment.CommentRead", "GetNewCommentList", params), signal),
+      () => this.client.assertOnline(signal, epoch));
   }
 
   private async chartGroups(signal: AbortSignal) {

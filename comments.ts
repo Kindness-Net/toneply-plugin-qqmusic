@@ -15,19 +15,30 @@ export function songID(value: string) {
 // identifiers, images, HTML links and nested replies stay out of the cache.
 export class CommentReader {
   private readonly cursors = new Map<number, Cursor>();
-  clear() { this.cursors.clear(); }
+  private readonly pending = new Map<number, object>();
+  clear() { this.pending.clear(); this.cursors.clear(); }
 
-  async read(trackId: string, offset: number, request: (params: Row) => Promise<Row>) {
+  async read(trackId: string, offset: number, request: (params: Row) => Promise<Row>, current: () => void) {
     const number = songID(trackId);
     const start = offsetOf(offset);
     const prior = start ? this.cursors.get(number) : undefined;
     if (start && prior?.next !== start) throw new CatalogError("missing");
     const page = prior?.page ?? 0;
-    const result = await request({
-      BizType: 1, BizId: String(number), PageNum: page, PageSize: count,
-      LastCommentSeqNo: prior?.sequence ?? "", LastTotal: prior?.total ?? 0,
-      LastTotalVer: prior?.version ?? "", WithHot: 0, PicEnable: 0, FromCommentId: "",
-    });
+    // Only the most recent request for this song owns the next cursor.
+    const marker = {};
+    this.pending.set(number, marker);
+    let result: Row;
+    try {
+      result = await request({
+        BizType: 1, BizId: String(number), PageNum: page, PageSize: count,
+        LastCommentSeqNo: prior?.sequence ?? "", LastTotal: prior?.total ?? 0,
+        LastTotalVer: prior?.version ?? "", WithHot: 0, PicEnable: 0, FromCommentId: "",
+      });
+      current();
+      if (this.pending.get(number) !== marker) throw new DOMException("请求已取消。", "AbortError");
+    } finally {
+      if (this.pending.get(number) === marker) this.pending.delete(number);
+    }
     if (result.SubCode != null && result.SubCode !== 0) throw new CatalogError("denied");
     const section = row(result.CommentList);
     const entries = rows(section.Comments, 100);
