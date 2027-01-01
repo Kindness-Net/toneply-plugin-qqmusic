@@ -396,3 +396,15 @@ test("restored tracks resolve once by numeric ID and never substitute another re
   await fails(mismatch.catalog.lyrics("qqmusic:77", signal()));
   expect(mismatch.calls.length).toBe(2);
 });
+
+test("a full album page without a live total continues past a stale search count", async () => {
+  const { catalog, calls } = setup((_, { req }) => {
+    const start = Number(req.param.begin);
+    return envelope({ songList: Array.from({ length: start ? 1 : 100 }, (_, i) => ({
+      songInfo: { ...item, id: start + i + 1 },
+    })) });
+  });
+  const result = await catalog.songs({ ...album, count: 2 }, signal());
+  expect(calls.length).toBe(2);
+  expect(result[100]?.id).toBe("qqmusic:101");
+});

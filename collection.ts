@@ -15,12 +15,17 @@ export async function collectSongs(read: (offset: number, seen: ReadonlyMap<stri
     current();
     const page = await read(offset, songs);
     current();
-    if (!offset) total = page.total ?? 0;
+    // An omitted count is unknown. Search-result counts may be snapshots,
+    // so only a detail response can end a full page by count.
+    if (!total && page.total) total = page.total;
     if (total > maximum) throw new CatalogError("size");
     const previous = songs.size;
     for (const song of page.tracks) if (!songs.has(song.id)) songs.set(song.id, song);
-    if (offset + page.raw >= total || page.raw < pageSize) break;
+    // Extra rows outside the requested window are discarded. Without an
+    // authoritative total an overfilled page cannot prove paging is supported.
+    if (page.raw < pageSize || (total ? offset + pageSize >= total : page.raw !== pageSize)) break;
     if (offset && previous === songs.size) break;
+    if (offset + pageSize >= maximum) throw new CatalogError("size");
   }
   return Array.from(songs.values());
 }

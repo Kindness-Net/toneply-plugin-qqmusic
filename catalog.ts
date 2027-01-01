@@ -307,17 +307,20 @@ export class QQCatalog implements SourceCatalog {
     const current = () => this.client.assertOnline(signal, epoch);
     const result = await collectSongs(async (offset, seen) => {
       let header: CollectionRef | undefined;
+      let total: number | undefined;
       let items: Row[];
       if (rank) {
         const response = await this.query(call("musicToplist.ToplistInfoServer", "GetDetail",
           { topid: rank, num: pageSize, offset }), signal);
         header = chart(row(response.data));
+        total = header?.count;
         items = rows(response.songInfoList, 500);
       } else if (list.kind === "playlist") {
         const response = await this.query(call("music.srfDissInfo.DissInfo", "CgiGetDiss",
           { disstid: list.id, onlysong: 0, song_begin: offset, song_num: pageSize, orderlist: 1, userinfo: 1, tag: 1 }), signal);
         checkCode(response.code);
         header = playlist(row(response.dirinfo));
+        total = header?.count;
         items = rows(response.songlist, 500);
       } else {
         const album = list.kind === "album";
@@ -337,7 +340,8 @@ export class QQCatalog implements SourceCatalog {
         const artist = items.flatMap(item => Array.isArray(item.singer) ? item.singer.map(row) : [])
           .find(item => id(item.id) === list.id);
         const title = album && id(row(first.album).id) === list.id ? text(row(first.album).name) : text(artist?.name);
-        header = { ...list, title: title || list.title, count: id(response.totalNum ?? response.total) ?? (list.count || Math.min(items.length, pageSize)),
+        total = id(response.totalNum ?? response.total);
+        header = { ...list, title: title || list.title, count: total ?? (list.count || Math.min(items.length, pageSize)),
           artwork: list.artwork ?? picture(identifier, list.kind) };
       }
       if (!header || header.id !== list.id) throw new CatalogError("missing");
@@ -347,7 +351,7 @@ export class QQCatalog implements SourceCatalog {
         current();
       }
       const entries = items.slice(0, pageSize);
-      return { raw: entries.length, total: header.count || list.count, tracks: this.tracks(entries.filter(item => !seen.has("qqmusic:" + id(item.id)))) };
+      return { raw: items.length, total, tracks: this.tracks(entries.filter(item => !seen.has("qqmusic:" + id(item.id)))) };
     }, current);
     current();
     return result;
