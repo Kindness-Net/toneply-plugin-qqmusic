@@ -435,3 +435,20 @@ test("late replies cannot overwrite a refreshed comment cursor or recreate one a
     }
   }
 });
+
+test("comments on a recommended MID use the exact numeric thread and retain the cursor", async () => {
+  const { catalog, calls } = setup((_url, { req }) => {
+    if (req.method === "get_song_detail_yqq") return envelope({ track_info: item });
+    expect(req.method).toBe("GetNewCommentList");
+    expect(req.param.BizId).toBe("77");
+    const index = Number(req.param.PageNum);
+    return envelope({ CommentList: { Total: 2, HasMore: !index, Comments: [
+      { CmId: String(index + 1), Nick: "甲", Content: "测试", SeqNo: "n" + index },
+    ] } });
+  });
+  const track = "qqmusic-open:" + songMID;
+  const page = await catalog.comments(track, 0, signal());
+  expect(page.rows[0].id).toBe("1");
+  expect((await catalog.comments(track, page.nextOffset, signal())).rows[0].id).toBe("2");
+  expect(calls.length).toBe(3);
+});

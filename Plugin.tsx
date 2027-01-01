@@ -1,3 +1,4 @@
+import { qualities, Recordings } from "./recording";
 import { accountSettings } from "./Settings";
 import { Service } from "./service";
 import { matchTrack } from "./matching";
@@ -18,6 +19,7 @@ export default function activate(api: SourceHost) {
   const client = new CatalogClient(() => api.online(key));
   const catalog = new QQCatalog(client);
   const service = new Service(api);
+  const recordings = new Recordings(service, catalog);
   const unregister = api.register({
     account: {
       status: () => service.status(), connected: () => service.connected(),
@@ -25,7 +27,7 @@ export default function activate(api: SourceHost) {
     },
     settings: kit => accountSettings(service, kit),
     runtime: "sources", key, name: "QQ 音乐", shareHosts, catalog, pages, categories,
-    description: "搜索歌曲、歌单、专辑和歌手，浏览热门与分类歌单、地区榜和全球榜，查看歌曲评论、逐行歌词和译文。听歌请在 QQ 音乐中打开。",
+    description: "搜索歌曲、歌单、专辑和歌手，浏览热门与分类歌单、地区榜和全球榜，在播放器中选择音质、查看逐字歌词和译文。",
     locales: { en: {
       name: "QQ Music", home: "QQ Music picks", "热门歌单": "Popular playlists",
       "page.artists": "Top artists", "热门歌手": "Top artists",
@@ -38,10 +40,12 @@ export default function activate(api: SourceHost) {
       { host: "y.gtimg.cn", pathPrefix: "/music/", methods: ["GET"] },
       { host: "qpic.y.qq.com", pathPrefix: "/music_cover/", methods: ["GET"] },
     ] },
-    lyrics: (track, signal) => catalog.lyrics(track.id, signal),
+    qualities,
+    resolve: (track, signal, quality) => recordings.resolve(track, signal, quality),
+    lyrics: (track, signal) => recordings.lyrics(track, signal),
     async findLyrics(query, signal) {
       const match = await matchTrack(query, signal, catalog.searchSongs.bind(catalog));
-      if (match) return catalog.lyrics(match.id, signal);
+      if (match) return recordings.lyrics(match, signal);
     },
     async findCover(query, signal) {
       return (await matchTrack(query, signal, catalog.searchSongs.bind(catalog)))?.artwork;

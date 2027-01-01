@@ -18,7 +18,7 @@ const common = { ct: "19", cv: "1859", uin: "0", format: "json" };
 function mid(value: unknown) {
   return typeof value === "string" && /^[a-zA-Z0-9]{14}$/.test(value) ? value : undefined;
 }
-function cover(value: unknown) {
+export function cover(value: unknown) {
   if (typeof value !== "string" || value.length > 1024) return;
   const match = /^https?:\/\/(y\.gtimg\.cn\/music\/[a-zA-Z0-9_/-]+\.(?:jpg|jpeg|webp|png)|qpic\.y\.qq\.com\/music_cover\/[a-zA-Z0-9_=-]+\/\d+)(?:\?[^#]*)?$/.exec(value);
   return match ? "https://" + match[1] : undefined;
@@ -134,15 +134,36 @@ export class QQCatalog implements SourceCatalog {
     return result((await this.request({ req: request }, signal)).req);
   }
 
-  async lyrics(trackId: string, signal: AbortSignal) {
+  async recording(number: number, signal: AbortSignal) {
     this.client.assertOnline(signal);
-    const epoch = this.client.epoch, number = songID(trackId);
-    const cacheKey = "song:" + number;
-    if (!this.mids.has(cacheKey)) {
+    const epoch = this.client.epoch;
+    if (!id(number)) throw new CatalogError("missing");
+    if (!this.mids.has("song:" + number)) {
       await this.lookup(number, signal);
       this.client.assertOnline(signal, epoch);
     }
-    const token = this.mids.get(cacheKey);
+    return this.mids.get("song:" + number);
+  }
+
+  async albumCode(number: number, signal: AbortSignal) {
+    this.client.assertOnline(signal);
+    if (!id(number)) throw new CatalogError("missing");
+    const old = this.mids.get("album:" + number);
+    if (old) return old;
+    const epoch = this.client.epoch;
+    const data = await this.query(call("music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail", { albumId: number }), signal);
+    this.client.assertOnline(signal, epoch);
+    const info = row(data.basicInfo), token = mid(info.albumMid);
+    if (id(info.albumID) !== number || !token) throw new CatalogError("missing");
+    this.remember("album", number, token);
+    return token;
+  }
+
+  async lyrics(trackId: string, signal: AbortSignal) {
+    this.client.assertOnline(signal);
+    const epoch = this.client.epoch;
+    const token = await this.recording(songID(trackId), signal);
+    this.client.assertOnline(signal, epoch);
     if (!token) return;
     const data = await this.query(call("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", {
       songMID: token, interval: 0, songName: "", singerName: "", albumName: "",
@@ -156,6 +177,12 @@ export class QQCatalog implements SourceCatalog {
   async comments(trackId: string, offset: number, signal: AbortSignal) {
     this.client.assertOnline(signal);
     const epoch = this.client.epoch;
+    const token = /^qqmusic-open:([a-zA-Z0-9]{14})$/.exec(trackId)?.[1];
+    if (token) {
+      const remembered = Array.from(this.mids).find(([key, value]) => key.startsWith("song:") && value === token);
+      trackId = remembered ? "qqmusic:" + remembered[0].slice(5) : (await this.lookup(token, signal)).id;
+      this.client.assertOnline(signal, epoch);
+    }
     return this.reader.read(trackId, offset,
       params => this.query(call("music.globalComment.CommentRead", "GetNewCommentList", params), signal),
       () => this.client.assertOnline(signal, epoch));
