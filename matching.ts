@@ -10,14 +10,22 @@ function artist(text: string) {
   return /^(?:未知歌手|未知艺术家|unknown( artist)?)$/.test(name) ? "" : name;
 }
 
+// Inspect the normalized form before using either local metadata field in
+// a public search. A single artist slash (AC/DC) is still a valid credit.
+function safeField(value: string) {
+  if (value.length > 128) return false;
+  const s = value.normalize("NFKC").trim();
+  return !!s && !/^[/.~]|[\\\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(s) &&
+    !/(?:^[a-z]:\/|\w+:\/\/|(?:https?|file|data|mailto|javascript|smb):|\S\/\S.*\/\S|\/[^\s/]+\.[a-z0-9]{1,8}$)/i.test(s);
+}
+
 // Called only for an explicit host match. Keep version labels such as Live
 // and Remix. Never submit a file path, source-specific ID or a share link.
 export async function matchTrack(input: MediaQuery, signal: AbortSignal, search: Search) {
   signal.throwIfAborted();
+  if (!safeField(input.title) || !safeField(input.artist)) return;
   const title = normalize(input.title), credit = artist(input.artist);
-  if (!title || !credit || /(?:https?:|file:|[\\\x00-\x1f]|\S\/\S.*\/\S)/i.test(input.title) ||
-      /(?:https?:|file:|[\\\x00-\x1f])/i.test(input.artist) || /^[/.~]/.test(input.title.trim()) ||
-      /^[/.~]/.test(input.artist.trim())) return;
+  if (!credit) return;
   const query = input.title.trim() + " " + input.artist.trim();
   if (query.length > 128) return;
   const { rows } = await search(query, 0, 12, signal);

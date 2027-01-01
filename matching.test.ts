@@ -32,3 +32,18 @@ test("ignores a late result after cancellation", async () => {
   });
   expect(await match.then(() => false, () => true)).toBe(true);
 });
+
+test("both searchable fields reject disguised URLs and paths before calling the catalog", async () => {
+  const signal = new AbortController().signal;
+  let calls = 0;
+  const search = async () => { calls++; return { rows: [song], more: false }; };
+  for (const value of ["folder/subfolder/name", "share/name.flac", "C:/single", "Ｃ：／Music／demo", "ＦＩＬＥ：／／／home",
+    "https：／／test.invalid", "smb://private", "a/../b", "folder\\name", "abc\u202eprivate", "data:text/plain,test"]) {
+    for (const field of ["artist", "title"]) {
+      expect(await matchTrack({ ...input, [field]: value }, signal, search)).toBeUndefined();
+    }
+  }
+  expect(calls).toBe(0);
+  await matchTrack({ ...input, artist: "AC/DC" }, signal, search);
+  expect(calls).toBe(1);
+});
