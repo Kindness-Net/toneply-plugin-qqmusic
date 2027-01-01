@@ -79,6 +79,18 @@ async function run(discoveryOnly: boolean) {
     const link = await catalog.resolveShare!(url, signal);
     check(link?.kind === "song" && link.id === number, "wrong song link");
     check((await catalog.song!(number, signal)).id === track.id, "wrong song edition");
+    check(provider.actions.comments, "missing public discussion");
+    const comments = await provider.actions.comments({ trackId: track.id, offset: 0 }, signal);
+    check(comments.rows.every(comment => comment.id && comment.author && comment.text &&
+      Number.isSafeInteger(comment.likes) && comment.likes >= 0), "malformed comments");
+    metrics.push("comments=" + comments.rows.length);
+    if (comments.more) {
+      check(comments.nextOffset && comments.nextOffset > 0, "missing comment cursor");
+      const next = await provider.actions.comments({ trackId: track.id, offset: comments.nextOffset }, signal);
+      const prior = new Set(comments.rows.map(item => item.id));
+      check(next.rows.every(item => !prior.has(item.id)), "duplicate comment");
+      metrics.push("moreComments=" + next.rows.length);
+    }
     await collection("chart", charts[0]);
     await collection("featured", picks[0]);
     for (const kind of ["album", "artist"] as const) {
