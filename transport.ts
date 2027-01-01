@@ -15,9 +15,18 @@ const messages = {
   link: "暂不支持此分享链接，请搜索歌曲或歌单名称。",
 } as const;
 
+// Toneply translates extension errors by reason, not by constructor identity.
+const reasons = {
+  offline: "offline", denied: "denied", busy: "limit", network: "network", timeout: "network",
+  missing: "unavailable", invalid: "format", size: "limit", link: "unmatched",
+} as const;
+
 export class CatalogError extends Error {
-  constructor(reason: keyof typeof messages = "invalid") {
-    super(messages[reason]);
+  readonly reason: typeof reasons[keyof typeof reasons];
+  constructor(code: keyof typeof messages = "invalid") {
+    super(messages[code]);
+    this.name = "CatalogError";
+    this.reason = reasons[code];
   }
 }
 

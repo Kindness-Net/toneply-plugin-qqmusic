@@ -122,3 +122,11 @@ test("a stalled response is cancelled once at the timeout", async () => {
   expect(describe(error)?.includes("超时")).toBe(true);
   expect(aborts).toBe(1);
 });
+
+test("the host can distinguish restrictions, limits and bad data without provider diagnostics", () => {
+  expect(new CatalogError("denied").reason).toBe("denied");
+  expect(new CatalogError("busy").reason).toBe("limit");
+  expect(new CatalogError("invalid").reason).toBe("format");
+  expect(new CatalogError("offline").reason).toBe("offline");
+  expect(new CatalogError("missing").reason).toBe("unavailable");
+});
