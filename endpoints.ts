@@ -2,6 +2,8 @@
 // The NSH manifest also contains the public catalog and image capabilities.
 const routes = new Set([
   "POST u.y.qq.com/cgi-bin/musicu.fcg",
+  "GET c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg",
+  "GET c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg",
   "GET xui.ptlogin2.qq.com/ssl/ptqrshow",
   "GET xui.ptlogin2.qq.com/ssl/ptqrlogin",
   "GET ssl.ptlogin2.graph.qq.com/check_sig",

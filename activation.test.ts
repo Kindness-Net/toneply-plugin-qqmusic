@@ -149,7 +149,11 @@ test("each localized navigation entry reads a single public catalog feed and lab
       .toEqual([["y.gtimg.cn","/music/","GET"],["qpic.y.qq.com","/music_cover/","GET"]]);
     expect(typeof provider.findCover).toBe("function");
     expect(provider.shareHosts).toEqual(["y.qq.com","i.y.qq.com","m.y.qq.com"]);
-    expect(Object.keys(provider.actions!).sort()).toEqual(["comments", "home", "profile", "signOut"]);
+    expect(Object.keys(provider.actions!).sort()).toEqual([
+      ...["comments", "home", "profile", "signOut"], "playlists", "playlist", "liked", "like",
+      "createPlaylist", "renamePlaylist", "deletePlaylist", "addToPlaylist", "removeFromPlaylist",
+      "savedAlbums", "saveAlbum",
+    ].sort());
     expect(provider.locales?.en.home).toBeDefined();
     const home = provider.actions!.home!;
     const signal = new AbortController().signal;

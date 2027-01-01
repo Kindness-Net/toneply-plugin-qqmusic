@@ -1,3 +1,4 @@
+import { CloudLibrary, memberActions } from "./library";
 import { qualities, Recordings } from "./recording";
 import { accountSettings } from "./Settings";
 import { Service } from "./service";
@@ -20,7 +21,9 @@ export default function activate(api: SourceHost) {
   const catalog = new QQCatalog(client);
   const service = new Service(api);
   const recordings = new Recordings(service, catalog);
+  const library = new CloudLibrary(service, recordings, catalog);
   const unregister = api.register({
+    requiresAccount: memberActions,
     account: {
       status: () => service.status(), connected: () => service.connected(),
       disconnect: () => service.disconnect(), cancelScan: () => service.cancelScan(),
@@ -51,6 +54,7 @@ export default function activate(api: SourceHost) {
       return (await matchTrack(query, signal, catalog.searchSongs.bind(catalog)))?.artwork;
     },
     actions: {
+      ...library.actions,
       async profile() { return service.profile(); },
       async signOut() { service.disconnect(); },
       comments: ({ trackId, offset }, signal) => catalog.comments(trackId, offset, signal),
