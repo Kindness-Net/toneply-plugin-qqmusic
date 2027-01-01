@@ -13,7 +13,7 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$work/scripts"
 cp scripts/Metadata.tsx "$work/scripts/"
-cp nsh.json tsconfig.json Plugin.tsx catalog.ts collection.ts comments.ts lyrics.ts qqLyrics.ts matching.ts suggestions.ts source.ts transport.ts "$work/"
+cp nsh.json tsconfig.json Plugin.tsx Settings.tsx service.ts login.ts client.ts endpoints.ts connection.ts catalog.ts collection.ts comments.ts lyrics.ts qqLyrics.ts matching.ts suggestions.ts source.ts transport.ts "$work/"
 cat > "$work/Probe.tsx" <<TS
 import { mount } from "nsh";
 import { App } from "./scripts/Metadata";

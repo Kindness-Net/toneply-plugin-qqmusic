@@ -1,3 +1,5 @@
+import { accountSettings } from "./Settings";
+import { Service } from "./service";
 import { matchTrack } from "./matching";
 import type { SourceHost } from "./source";
 import { categories, QQCatalog, shareHosts } from "./catalog";
@@ -15,7 +17,13 @@ export default function activate(api: SourceHost) {
   const key = "qqmusic";
   const client = new CatalogClient(() => api.online(key));
   const catalog = new QQCatalog(client);
+  const service = new Service(api);
   const unregister = api.register({
+    account: {
+      status: () => service.status(), connected: () => service.connected(),
+      disconnect: () => service.disconnect(), cancelScan: () => service.cancelScan(),
+    },
+    settings: kit => accountSettings(service, kit),
     runtime: "sources", key, name: "QQ 音乐", shareHosts, catalog, pages, categories,
     description: "搜索歌曲、歌单、专辑和歌手，浏览热门与分类歌单、地区榜和全球榜，查看歌曲评论、逐行歌词和译文。听歌请在 QQ 音乐中打开。",
     locales: { en: {
@@ -39,6 +47,8 @@ export default function activate(api: SourceHost) {
       return (await matchTrack(query, signal, catalog.searchSongs.bind(catalog)))?.artwork;
     },
     actions: {
+      async profile() { return service.profile(); },
+      async signOut() { service.disconnect(); },
       comments: ({ trackId, offset }, signal) => catalog.comments(trackId, offset, signal),
       async home({ page }, signal) {
         if (page === "charts" || page === "global") return catalog.chartHome(signal, page);
@@ -55,13 +65,14 @@ export default function activate(api: SourceHost) {
         return { title: "QQ 音乐精选", sections: [{ title: "热门歌单", lists }] };
       },
     },
-    deactivate() { client.cancelAll(); catalog.clear(); },
+    deactivate() { service.deactivate(); client.cancelAll(); catalog.clear(); },
     url: (kind, id) => catalog.url(kind, id),
   });
   let disposed = false;
   return () => {
     if (disposed) return;
     disposed = true;
+    service.dispose();
     client.dispose();
     catalog.clear();
     unregister();
